@@ -397,6 +397,34 @@ def test_a_calibration_built_before_the_recording_switches_to_its_model_is_recor
     env.close()
 
 
+def test_a_model_switched_to_just_before_close_is_recorded_with_its_calibration(tmp_path, no_viewer):
+    from magbotsim.envs_without_rl_api.magbots.gripper_example_env import GripperMagBotExampleEnv
+
+    env = GripperMagBotExampleEnv()
+    start_xy = env.get_mover_qpos(mover_names=env.mover_names, add_noise=False)[:, :2]
+    with Recorder(env, tmp_path / 'gripper.npz') as rec:
+        env.step(gripper_setposes=gripper_setposes(0.01), single_track=False, num_cycles=2)
+        gripper = env.magbots  # the hooked gripper, which the XML callback replaces
+        model_xml_str = env.generate_model_xml_string(
+            mover_start_xy_pos=start_xy + 0.05,
+            mover_goal_xy_pos=None,
+            custom_xml_strings=env._custom_xml_string_callback(custom_model_xml_strings=env.custom_model_xml_strings_before_cb),
+        )
+        env.magbots = gripper
+        # a new model and data, calibrated on, and the recording closed before they are evaluated
+        env.model = mujoco.MjModel.from_xml_string(model_xml_str)
+        env.data = mujoco.MjData(env.model)
+        gripper.update_cached_mujoco_data(env.model)
+    rec_file = Recording(rec.path)
+    assert rec_file.num_models == 2
+    assert np.array_equal(rec_file.gripper_finger_calibration(1)[0], gripper._finger_distance_grid)
+    # the closed recorder holds none of the MagBots: the environment and its gripper can be recorded again
+    assert gripper._recorder is None
+    assert env._recorder is None
+    gripper.update_cached_mujoco_data(env.model)
+    env.close()
+
+
 def test_a_recorder_whose_hooks_fail_leaves_the_environment_unrecorded(tmp_path, no_viewer):
     from magbotsim.envs_without_rl_api.magbots.gripper_example_env import GripperMagBotExampleEnv
 

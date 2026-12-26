@@ -283,14 +283,19 @@ class Recorder:
         if self.closed:
             return
         self._check_callback()
+        # a model the environment switched to since its last evaluation is recorded while the hooks are still attached, so
+        # that the MagBots it hooks report their arrays and are detached with the others
+        if self._error is None and self._data_address() != self._data_address_seen:
+            try:
+                self._switch_model()
+            except BaseException as e:
+                self._error = e
         self._detach()
         if self._error is not None:
             self._zip.close()
             self.closed = True
             raise RecordingError(f'recording to {self.path} failed; the file is incomplete') from self._error
         try:
-            if self._data_address() != self._data_address_seen:
-                self._switch_model()
             self._take_snapshot()
             self._flush()
             _write_member(
