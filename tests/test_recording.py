@@ -342,6 +342,25 @@ def test_gripper_finger_calibration_is_recorded_with_each_model(tmp_path, no_vie
     env.close()
 
 
+def test_a_recording_does_not_keep_the_models_a_gripper_was_calibrated_on(tmp_path, no_viewer):
+    import gc
+    import weakref
+
+    from magbotsim.envs_without_rl_api.magbots.gripper_example_env import GripperMagBotExampleEnv
+
+    env = GripperMagBotExampleEnv()
+    start_xy = env.get_mover_qpos(mover_names=env.mover_names, add_noise=False)[:, :2]
+    with Recorder(env, tmp_path / 'gripper.npz'):
+        models = [weakref.ref(env.model)]
+        for i in range(2):
+            env.reload_model(start_xy + 0.01 * (i + 1))
+            models.append(weakref.ref(env.model))
+        gc.collect()
+        # only the current model is alive while recording; the hooked grippers do not hold the earlier ones
+        assert [m() is not None for m in models] == [False, False, True]
+    env.close()
+
+
 def test_a_model_without_a_gripper_has_no_finger_calibration(tmp_path):
     env = BasicMagBotEnv(layout_tiles=np.ones((2, 2)), num_movers=1, render_mode=None)
     with Recorder(env, tmp_path / 'free.npz') as rec:

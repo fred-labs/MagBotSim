@@ -1,4 +1,5 @@
 from dataclasses import dataclass
+import weakref
 import numpy as np
 import mujoco
 from mujoco import MjModel, MjData
@@ -80,7 +81,8 @@ class GripperMagBotsAPM4330:
         self._finger_distance_grid = None
         self._finger_angle_grid = None
         self._finger_distance_to_angle_spline: CubicSpline | None = None
-        self._finger_calibration_model: MjModel | None = None
+        # the model the calibration was built from, held weakly so that a recorder keeping this object does not keep the model
+        self._finger_calibration_model: weakref.ref[MjModel] | None = None
         self.finger_distance_min = None
         self.finger_distance_max = None
 
@@ -147,17 +149,20 @@ class GripperMagBotsAPM4330:
         self._finger_distance_to_angle_spline = CubicSpline(self._finger_distance_grid, self._finger_angle_grid)
         self.finger_distance_min = float(self._finger_distance_grid[0])
         self.finger_distance_max = float(self._finger_distance_grid[-1])
-        self._finger_calibration_model = model
+        self._finger_calibration_model = weakref.ref(model)
         self._record_model_arrays()
 
     def _record_model_arrays(self) -> None:
         """Store the finger calibration with the model it was built from in the recording, if the environment is recorded,
         so that a reader maps a requested finger distance to the finger angle as ``gripperSetPose2MoverSetPose()`` does.
         """
-        if self._recorder is None or self._finger_distance_grid is None:
+        if self._recorder is None or self._finger_calibration_model is None:
+            return
+        model = self._finger_calibration_model()
+        if model is None:
             return
         self._recorder.model_arrays(
-            self._finger_calibration_model,
+            model,
             {
                 'gripper_finger_distance': self._finger_distance_grid,
                 'gripper_finger_angle': self._finger_angle_grid,
