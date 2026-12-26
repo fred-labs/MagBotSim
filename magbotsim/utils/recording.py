@@ -13,6 +13,7 @@ import logging
 import os
 import struct
 import tempfile
+import weakref
 import zipfile
 import zlib
 from pathlib import Path
@@ -145,6 +146,8 @@ class Recorder:
         self._models: dict[str, int] = {}
         self._model_arrays: dict[tuple[int, str], np.ndarray] = {}
         self._model_index = -1
+        # the model recorded at the moment, held weakly so that the recorder does not keep a model the environment replaced
+        self._recorded_model: weakref.ref[mujoco.MjModel] | None = None
         self._data_address_seen = None
         self._last_time: float | None = None
         self._commands: dict[str, np.ndarray] = {}
@@ -166,7 +169,13 @@ class Recorder:
             raise
         _ACTIVE_RECORDERS.append(self)
         env._recorder = self
-        self._attach_hooks()
+        try:
+            self._attach_hooks()
+        except BaseException:
+            self._detach()
+            self._zip.close()
+            self.closed = True
+            raise
         _LOGGER.info(f'Recording {type(env).__name__} to {self.path}')
 
     def __enter__(self) -> 'Recorder':
@@ -217,17 +226,16 @@ class Recorder:
 
     def model_arrays(self, model: mujoco.MjModel, arrays: dict[str, Any]) -> None:
         """Store arrays with the model being recorded, once per model, e.g. a calibration a MagBot computed from it. Arrays of
-        another model than the environment's current one are not stored.
+        another model than the one recorded at the moment are not stored here; a MagBot hooked to the recorder reports them
+        again when the recording switches to its model.
 
         :param model: the model the arrays were computed from
         :param arrays: the arrays by name; each is stored as ``model_<k>_<name>``
         :raises RecordingError: if the model already holds an array of that name with other values
         """
         self.raise_if_failed()
-        if model is not self.env.model:
+        if self._recorded_model is None or model is not self._recorded_model():
             return
-        if self._data_address() != self._data_address_seen:
-            self._switch_model()
         k = self._model_index
         for name, value in arrays.items():
             value = np.array(value)
@@ -416,6 +424,7 @@ class Recorder:
         mujoco.mj_saveModel(model, None, mjb)
         key = hashlib.sha256(mjb.tobytes()).hexdigest()
         self._data_address_seen = self._data_address()
+        self._recorded_model = weakref.ref(model)
         self._mover_index = {name: i for i, name in enumerate(self.env.mover_joint_names)}
         state_size = mujoco.mj_stateSize(model, STATE_SPEC)
         self._part_state = np.empty((self.part_size, state_size))
