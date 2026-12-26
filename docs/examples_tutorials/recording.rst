@@ -94,6 +94,9 @@ asked for can be read from the requested finger distance, without simulating the
     finger_angle = run.gripper_finger_distance_to_angle(finger_distance, k=0)  # [rad], as the inverse kinematics did
     distance, angle, distance_max = run.gripper_finger_calibration(0)  # the samples and the largest distance
 
+Each model has its own calibration: in a recording of several models, map the rows of model ``k`` with ``k``, e.g.
+``finger_distance[run.model_index == k]``.
+
 ``run.snapshot_at(t, episode)`` restores the last snapshot at or before a time (it refuses an episode whose time
 restarts, e.g. when an environment without a single-agent ``reset()`` creates new ``data``), ``run.command(name)`` gives a command
 array, and ``run.event_kind``, ``run.event_time``, ``run.event_snapshot`` and ``run.event_info`` give the events.
@@ -203,7 +206,7 @@ model at every reset; each distinct model is stored once.
      - (), float64
      - only with a gripper MagBot: the largest finger distance the inverse kinematics accepts (``f_d_max``) [m]
 
-The arrays of a model are written in this order, the gripper's calibration once it is computed for the model.
+The arrays of a model are written in this order; the gripper's calibration follows once the gripper has computed it for the model.
 
 **Parts**, each holding consecutive snapshots of one model. ``n`` is the number of snapshots in the part.
 
