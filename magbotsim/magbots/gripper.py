@@ -1150,6 +1150,8 @@ class GripperMagBotsAPM4330:
         """
         if self._recorder is not None:
             self._recorder.command('gripper_setpose_requested', gripper_pose_d)
+            # the inverse kinematics reads f_d_max on every call: a value other than the recorded one is refused
+            self._record_model_arrays()
         num_samples = gripper_pose_d.shape[0]
         if isinstance(z_m, float):
             z_m = np.array([z_m] * num_samples)

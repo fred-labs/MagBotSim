@@ -231,7 +231,7 @@ class Recorder:
 
         :param model: the model the arrays were computed from
         :param arrays: the arrays by name; each is stored as ``model_<k>_<name>``
-        :raises RecordingError: if the model already holds an array of that name with other values
+        :raises RecordingError: if the model already holds an array of that name with other values; the recording then fails
         """
         self.raise_if_failed()
         if self._recorded_model is None or model is not self._recorded_model():
@@ -248,7 +248,9 @@ class Recorder:
                     raise RecordingError(f'recording to {self.path} failed; the file is incomplete') from e
                 self._model_arrays[(k, name)] = value
             elif not np.array_equal(stored, value):
-                raise RecordingError(f'model {k} already holds {name!r} with other values; a model holds one value of it')
+                # the run goes on with a value the recording does not hold, so the recording fails
+                self._error = RecordingError(f'model {k} already holds {name!r} with other values; a model holds one value of it')
+                raise self._error
 
     def event(self, kind: str, **info: Any) -> None:
         """Record an event at the current simulation time.

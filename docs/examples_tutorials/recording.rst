@@ -204,7 +204,8 @@ model at every reset; each distinct model is stored once.
        finger distance to the finger angle by the cubic spline through these samples, for every gripper MagBot of the model.
    * - ``model_k_gripper_finger_distance_max``
      - (), float64
-     - only with a gripper MagBot: the largest finger distance the inverse kinematics accepts (``f_d_max``) [m]
+     - only with a gripper MagBot: the largest finger distance the inverse kinematics accepts (``f_d_max``) [m]. A model
+       holds one value of it: a gripper whose ``f_d_max`` changes during the recording of a model fails the recording.
 
 The arrays of a model are written in this order; the gripper's calibration follows once the gripper has computed it for the model.
 

@@ -480,10 +480,30 @@ def test_a_model_holds_one_value_of_an_array(tmp_path):
         rec.model_arrays(env.model, {'calibration': np.arange(3.0)})
         rec.model_arrays(env.model, {'calibration': np.arange(3.0)})
         rec.model_arrays(mujoco.MjModel.from_xml_string('<mujoco/>'), {'calibration': np.zeros(3)})  # another model's
-        with pytest.raises(RecordingError, match='other values'):
-            rec.model_arrays(env.model, {'calibration': np.zeros(3)})
         mujoco.mj_step(env.model, env.data)
     assert np.array_equal(np.load(rec.path)['model_000000_calibration'], np.arange(3.0))
+
+    # a second value fails the recording, even where the caller catches the error: the run goes on with a value it lacks
+    rec = Recorder(env, tmp_path / 'refused.npz')
+    rec.model_arrays(env.model, {'calibration': np.arange(3.0)})
+    with pytest.raises(RecordingError, match='other values'):
+        rec.model_arrays(env.model, {'calibration': np.zeros(3)})
+    with pytest.raises(RecordingError, match='incomplete'):
+        rec.close()
+
+
+def test_a_finger_distance_bound_changed_after_the_calibration_fails_the_recording(tmp_path, no_viewer):
+    from magbotsim.envs_without_rl_api.magbots.gripper_example_env import GripperMagBotExampleEnv
+
+    env = GripperMagBotExampleEnv()
+    with pytest.raises(RecordingError, match='incomplete'):
+        with Recorder(env, tmp_path / 'gripper.npz'):
+            env.step(gripper_setposes=gripper_setposes(0.016), single_track=False, num_cycles=2)
+            # the inverse kinematics clips at the new bound from now on, while the recording holds the calibrated one
+            env.magbots.magbot_params = dataclasses.replace(env.magbots.magbot_params, f_d_max=0.012)
+            with pytest.raises(RecordingError, match='gripper_finger_distance_max'):
+                env.step(gripper_setposes=gripper_setposes(0.016), single_track=False, num_cycles=2)
+    env.close()
 
 
 def test_rate_option(tmp_path):
