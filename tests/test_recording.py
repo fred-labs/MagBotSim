@@ -446,6 +446,26 @@ def test_a_recorder_whose_hooks_fail_leaves_the_environment_unrecorded(tmp_path,
     env.close()
 
 
+def test_a_refused_calibration_leaves_the_gripper_updated_for_its_model(tmp_path, no_viewer, monkeypatch):
+    from magbotsim.envs_without_rl_api.magbots.gripper_example_env import GripperMagBotExampleEnv
+
+    env = GripperMagBotExampleEnv()
+    gripper = env.magbots
+    with Recorder(env, tmp_path / 'gripper.npz') as rec:
+        env.step(gripper_setposes=gripper_setposes(0.01), single_track=False, num_cycles=2)
+
+        def refuse(model, arrays):
+            raise RecordingError('refused')
+
+        monkeypatch.setattr(rec, 'model_arrays', refuse)
+        del gripper.magbot_masses
+        with pytest.raises(RecordingError, match='refused'):
+            gripper.update_cached_mujoco_data(env.model)
+        assert gripper.magbot_masses.shape == (gripper.num_magbots,)
+        monkeypatch.undo()
+    env.close()
+
+
 def test_a_model_without_a_gripper_has_no_finger_calibration(tmp_path):
     env = BasicMagBotEnv(layout_tiles=np.ones((2, 2)), num_movers=1, render_mode=None)
     with Recorder(env, tmp_path / 'free.npz') as rec:

@@ -150,7 +150,6 @@ class GripperMagBotsAPM4330:
         self.finger_distance_min = float(self._finger_distance_grid[0])
         self.finger_distance_max = float(self._finger_distance_grid[-1])
         self._finger_calibration_model = weakref.ref(model)
-        self._record_model_arrays()
 
     def _record_model_arrays(self) -> None:
         """Store the finger calibration with the model it was built from in the recording, if the environment is recorded,
@@ -257,6 +256,8 @@ class GripperMagBotsAPM4330:
             self.magbot_masses[idx_magbot] = model.body(body_name).subtreemass[0]
         # update yaw estimator
         self.reset_yaw_extractor()
+        # last, so that a recording that refuses the calibration leaves the MagBots updated for the model
+        self._record_model_arrays()
 
     def control_gripper(
         self, model: MjModel, data: MjData, mover_poses_d: np.ndarray, current_mover_qpos: np.ndarray, current_mover_qvels: np.ndarray

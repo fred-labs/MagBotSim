@@ -21,7 +21,8 @@ General
 5. Added the gripper MagBot's finger calibration to recordings, once per model: the finger distances and angles it samples
    when it loads the model, and the largest finger distance its inverse kinematics accepts.
    ``Recording.gripper_finger_distance_to_angle()`` maps a requested finger distance to the finger angle as the inverse
-   kinematics did, and ``Recording.gripper_finger_calibration()`` returns the samples. See :ref:`recording`.
+   kinematics did, and ``Recording.gripper_finger_calibration()`` returns the samples. A MagBot stores such arrays with the
+   model they were computed from through ``Recorder.model_arrays()``. See :ref:`recording`.
 
 Bug Fixes
 ^^^^^^^^^
