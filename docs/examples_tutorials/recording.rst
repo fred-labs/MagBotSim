@@ -90,6 +90,7 @@ asked for can be read from the requested finger distance, without simulating the
 
 .. code-block:: python
 
+    run = magbotsim.Recording('gripper.npz')  # a recording of e.g. GripperMagBotExampleEnv
     finger_distance = run.command('gripper_setpose_requested')[:, :, 6]  # (snapshots, MagBots) [m]
     finger_angle = run.gripper_finger_distance_to_angle(finger_distance, k=0)  # [rad], as the inverse kinematics did
     distance, angle, distance_max = run.gripper_finger_calibration(0)  # the samples and the largest distance

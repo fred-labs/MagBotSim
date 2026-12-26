@@ -22,7 +22,8 @@ General
    when it loads the model, and the largest finger distance its inverse kinematics accepts.
    ``Recording.gripper_finger_distance_to_angle()`` maps a requested finger distance to the finger angle as the inverse
    kinematics did, and ``Recording.gripper_finger_calibration()`` returns the samples. A MagBot stores such arrays with the
-   model they were computed from through ``Recorder.model_arrays()``. See :ref:`recording`.
+   model they were computed from through ``Recorder.model_arrays()``; a model holds one value of each, so a gripper whose
+   ``f_d_max`` changes while its model is recorded fails the recording. See :ref:`recording`.
 
 Bug Fixes
 ^^^^^^^^^
