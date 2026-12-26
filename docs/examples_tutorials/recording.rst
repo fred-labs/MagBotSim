@@ -85,6 +85,15 @@ Its output:
     mover heights there: [0.01249 0.01249 0.01249] m
     contacts: 0
 
+A recording of a gripper MagBot holds the finger calibration of each model, so the finger angle the inverse kinematics
+asked for can be read from the requested finger distance, without simulating the calibration again:
+
+.. code-block:: python
+
+    finger_distance = run.command('gripper_setpose_requested')[:, :, 6]  # (snapshots, MagBots) [m]
+    finger_angle = run.gripper_finger_distance_to_angle(finger_distance, k=0)  # [rad], as the inverse kinematics did
+    distance, angle, distance_max = run.gripper_finger_calibration(0)  # the samples and the largest distance
+
 ``run.snapshot_at(t, episode)`` restores the last snapshot at or before a time (it refuses an episode whose time
 restarts, e.g. when an environment without a single-agent ``reset()`` creates new ``data``), ``run.command(name)`` gives a command
 array, and ``run.event_kind``, ``run.event_time``, ``run.event_snapshot`` and ``run.event_info`` give the events.
@@ -185,6 +194,16 @@ model at every reset; each distinct model is stored once.
    * - ``model_k_mover_qposadr``, ``model_k_mover_dofadr``
      - (movers,), int64
      - the addresses of the movers' free joints in ``qpos`` (7 values each) and ``qvel`` (6 values each)
+   * - ``model_k_gripper_finger_distance``, ``model_k_gripper_finger_angle``
+     - (samples,), float64
+     - only with a gripper MagBot: its finger calibration, which it simulates when it loads the model. The distances
+       between the finger pads [m], ascending, and the finger (jaw) angle [rad] at each. The inverse kinematics maps a
+       finger distance to the finger angle by the cubic spline through these samples, for every gripper MagBot of the model.
+   * - ``model_k_gripper_finger_distance_max``
+     - (), float64
+     - only with a gripper MagBot: the largest finger distance the inverse kinematics accepts (``f_d_max``) [m]
+
+The arrays of a model are written in this order, the gripper's calibration once it is computed for the model.
 
 **Parts**, each holding consecutive snapshots of one model. ``n`` is the number of snapshots in the part.
 

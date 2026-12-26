@@ -283,6 +283,85 @@ def test_gripper_mover_yaw_is_the_continuous_finger_drive(tmp_path, no_viewer):
     env.close()
 
 
+def test_gripper_finger_calibration_gives_back_the_inverse_kinematics_angle(tmp_path, no_viewer):
+    from magbotsim.envs_without_rl_api.magbots.gripper_example_env import GripperMagBotExampleEnv
+
+    env = GripperMagBotExampleEnv()
+    gripper = env.magbots
+    f_d_max = gripper.magbot_params.f_d_max
+    # inside the calibrated range, at its ends, and past the inverse kinematics' clip on both sides
+    distances = [(0.0, 0.006), (0.012, f_d_max + 0.005), (-0.01, gripper.finger_distance_min / 2), (f_d_max, 0.0105)]
+    with Recorder(env, tmp_path / 'gripper.npz') as rec:
+        for d in distances:
+            setposes = gripper_setposes()
+            setposes[:, 6] = d
+            env.step(gripper_setposes=setposes, single_track=False, num_cycles=3)
+    rec_file = Recording(rec.path)
+    distance, angle, distance_max = rec_file.gripper_finger_calibration(0)
+    assert np.array_equal(distance, gripper._finger_distance_grid)
+    assert np.array_equal(angle, gripper._finger_angle_grid)
+    assert distance_max == f_d_max
+    # once per model, not per cycle
+    assert [name for name in np.load(rec.path).files if 'gripper_finger' in name] == [
+        'model_000000_gripper_finger_distance',
+        'model_000000_gripper_finger_angle',
+        'model_000000_gripper_finger_distance_max',
+    ]
+
+    requested = rec_file.command('gripper_setpose_requested')
+    angle_read = rec_file.gripper_finger_distance_to_angle(requested[:, :, 6])
+    assert angle_read.shape == requested.shape[:2]
+    given = np.isfinite(requested[:, :, 6])
+    assert np.array_equal(angle_read[given], gripper.finger_distance_to_angle(np.clip(requested[:, :, 6][given], 0.0, f_d_max)))
+    # the angle the inverse kinematics turned the finger's mover to: c_m2 = s_m2 * f + a + c (a and c are 0 here)
+    angle_ik = rec_file.command('gripper_mover_setpose')[:, :, 2, 5] / gripper.magbot_params.s_m2
+    assert np.allclose(angle_read[given], angle_ik[given], rtol=0, atol=1e-12)
+    assert np.isnan(rec_file.gripper_finger_distance_to_angle(np.nan))
+    env.close()
+
+
+def test_gripper_finger_calibration_is_recorded_with_each_model(tmp_path, no_viewer):
+    from magbotsim.envs_without_rl_api.magbots.gripper_example_env import GripperMagBotExampleEnv
+
+    env = GripperMagBotExampleEnv()
+    start_xy = env.get_mover_qpos(mover_names=env.mover_names, add_noise=False)[:, :2]
+    calibrations = []
+    with Recorder(env, tmp_path / 'gripper.npz') as rec:
+        env.step(gripper_setposes=gripper_setposes(0.01), single_track=False, num_cycles=2)
+        calibrations.append((env.magbots._finger_distance_grid, env.magbots._finger_angle_grid))
+        env.reload_model(start_xy + 0.05)
+        calibrations.append((env.magbots._finger_distance_grid, env.magbots._finger_angle_grid))
+        env.step(gripper_setposes=gripper_setposes(0.01) + [0.05, 0.05, 0, 0, 0, 0, 0], single_track=False, num_cycles=2)
+    rec_file = Recording(rec.path)
+    assert rec_file.num_models == 2
+    # each model's own: the reloaded model is calibrated anew, with the MagBots built for it
+    for k, (distance_k, angle_k) in enumerate(calibrations):
+        distance, angle, _ = rec_file.gripper_finger_calibration(k)
+        assert np.array_equal(distance, distance_k)
+        assert np.array_equal(angle, angle_k)
+    env.close()
+
+
+def test_a_model_without_a_gripper_has_no_finger_calibration(tmp_path):
+    env = BasicMagBotEnv(layout_tiles=np.ones((2, 2)), num_movers=1, render_mode=None)
+    with Recorder(env, tmp_path / 'free.npz') as rec:
+        mujoco.mj_step(env.model, env.data)
+    with pytest.raises(RecordingError, match='no gripper finger calibration'):
+        Recording(rec.path).gripper_finger_distance_to_angle(0.01)
+
+
+def test_a_model_holds_one_value_of_an_array(tmp_path):
+    env = BasicMagBotEnv(layout_tiles=np.ones((2, 2)), num_movers=1, render_mode=None)
+    with Recorder(env, tmp_path / 'free.npz') as rec:
+        rec.model_arrays(env.model, {'calibration': np.arange(3.0)})
+        rec.model_arrays(env.model, {'calibration': np.arange(3.0)})
+        rec.model_arrays(mujoco.MjModel.from_xml_string('<mujoco/>'), {'calibration': np.zeros(3)})  # another model's
+        with pytest.raises(RecordingError, match='other values'):
+            rec.model_arrays(env.model, {'calibration': np.zeros(3)})
+        mujoco.mj_step(env.model, env.data)
+    assert np.array_equal(np.load(rec.path)['model_000000_calibration'], np.arange(3.0))
+
+
 def test_rate_option(tmp_path):
     env = BasicMagBotEnv(layout_tiles=np.ones((2, 2)), num_movers=1, render_mode=None)
     with Recorder(env, tmp_path / 'rate.npz', every_n_cycles=5) as rec:

@@ -80,6 +80,7 @@ class GripperMagBotsAPM4330:
         self._finger_distance_grid = None
         self._finger_angle_grid = None
         self._finger_distance_to_angle_spline: CubicSpline | None = None
+        self._finger_calibration_model: MjModel | None = None
         self.finger_distance_min = None
         self.finger_distance_max = None
 
@@ -146,6 +147,23 @@ class GripperMagBotsAPM4330:
         self._finger_distance_to_angle_spline = CubicSpline(self._finger_distance_grid, self._finger_angle_grid)
         self.finger_distance_min = float(self._finger_distance_grid[0])
         self.finger_distance_max = float(self._finger_distance_grid[-1])
+        self._finger_calibration_model = model
+        self._record_model_arrays()
+
+    def _record_model_arrays(self) -> None:
+        """Store the finger calibration with the model it was built from in the recording, if the environment is recorded,
+        so that a reader maps a requested finger distance to the finger angle as ``gripperSetPose2MoverSetPose()`` does.
+        """
+        if self._recorder is None or self._finger_distance_grid is None:
+            return
+        self._recorder.model_arrays(
+            self._finger_calibration_model,
+            {
+                'gripper_finger_distance': self._finger_distance_grid,
+                'gripper_finger_angle': self._finger_angle_grid,
+                'gripper_finger_distance_max': np.float64(self.magbot_params.f_d_max),
+            },
+        )
 
     def finger_distance_to_angle(self, finger_distance: np.ndarray) -> np.ndarray:
         """Convert a desired distance between the two finger pads to the corresponding finger (jaw) angle.

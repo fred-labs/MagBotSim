@@ -20,6 +20,7 @@ from typing import Any
 
 import mujoco
 import numpy as np
+from scipy.interpolate import CubicSpline
 
 import magbotsim
 
@@ -142,6 +143,7 @@ class Recorder:
         self._num_cycles = 0
         self._episode = 0
         self._models: dict[str, int] = {}
+        self._model_arrays: dict[tuple[int, str], np.ndarray] = {}
         self._model_index = -1
         self._data_address_seen = None
         self._last_time: float | None = None
@@ -212,6 +214,33 @@ class Recorder:
         :param value: the mover's value
         """
         self.command(name, value, index=self._mover_index[controller.mover_joint_name], count=len(self._mover_index))
+
+    def model_arrays(self, model: mujoco.MjModel, arrays: dict[str, Any]) -> None:
+        """Store arrays with the model being recorded, once per model, e.g. a calibration a MagBot computed from it. Arrays of
+        another model than the environment's current one are not stored.
+
+        :param model: the model the arrays were computed from
+        :param arrays: the arrays by name; each is stored as ``model_<k>_<name>``
+        :raises RecordingError: if the model already holds an array of that name with other values
+        """
+        self.raise_if_failed()
+        if model is not self.env.model:
+            return
+        if self._data_address() != self._data_address_seen:
+            self._switch_model()
+        k = self._model_index
+        for name, value in arrays.items():
+            value = np.array(value)
+            stored = self._model_arrays.get((k, name))
+            if stored is None:
+                try:
+                    _write_member(self._zip, f'model_{k:06d}_{name}', value)
+                except BaseException as e:
+                    self._error = e
+                    raise RecordingError(f'recording to {self.path} failed; the file is incomplete') from e
+                self._model_arrays[(k, name)] = value
+            elif not np.array_equal(stored, value):
+                raise RecordingError(f'model {k} already holds {name!r} with other values; a model holds one value of it')
 
     def event(self, kind: str, **info: Any) -> None:
         """Record an event at the current simulation time.
@@ -465,6 +494,10 @@ class Recorder:
                 if isinstance(obj, hookable) and obj._recorder is None:
                     obj._recorder = self
                     self._hooked.append(obj)
+        for obj in list(self._hooked):
+            record_model_arrays = getattr(obj, '_record_model_arrays', None)
+            if record_model_arrays is not None:
+                record_model_arrays()
 
 
 def records_collision(kind: str):
@@ -656,6 +689,7 @@ class Recording:
         self.command_names = sorted({name.split('_cmd_', 1)[1] for p in self._parts for name in files if name.startswith(f'{p}_cmd_')})
         self._models: dict[int, mujoco.MjModel] = {}
         self._commands: dict[str, np.ndarray] = {}
+        self._finger_splines: dict[int, CubicSpline] = {}
 
     def __len__(self) -> int:
         """Return the number of snapshots."""
@@ -802,6 +836,36 @@ class Recording:
         :return: a numpy array of shape (num_snapshots, num_movers, 6): linear [m/s] and angular [rad/s] velocity
         """
         return self._mover_columns('dofadr', 6, lambda k: 1 + int(self._npz[f'model_{k:06d}_nq']))
+
+    def gripper_finger_calibration(self, k: int = 0) -> tuple[np.ndarray, np.ndarray, float]:
+        """Return the gripper MagBot's finger calibration recorded with model ``k``: the distances between the finger pads it
+        was sampled at, the finger (jaw) angle at each, and the largest finger distance the inverse kinematics accepts.
+
+        :param k: the model index, defaults to 0
+        :return: the distances [m] (ascending) and the angles [rad], each of shape (samples,), and the largest distance [m]
+        :raises RecordingError: if model ``k`` has no finger calibration, i.e. no gripper MagBot was recorded with it
+        """
+        prefix = f'model_{k:06d}_gripper_finger'
+        names = (f'{prefix}_distance', f'{prefix}_angle', f'{prefix}_distance_max')
+        if not all(name in self._npz.files for name in names):
+            raise RecordingError(f'model {k} of {self.path} has no gripper finger calibration')
+        return self._npz[names[0]], self._npz[names[1]], float(self._npz[names[2]])
+
+    def gripper_finger_distance_to_angle(self, finger_distance: np.ndarray | float, k: int = 0) -> np.ndarray:
+        """Map requested finger distances (the 7th entry of ``gripper_setpose_requested``) to the finger (jaw) angle as the
+        gripper MagBot's inverse kinematics did with model ``k``: clipped to [0, the largest finger distance], then to the
+        calibrated range, then through the cubic spline of the calibration (see ``gripper_finger_calibration()``).
+
+        :param finger_distance: the requested finger distance(s) [m]; NaN gives NaN
+        :param k: the model index, defaults to 0
+        :return: the finger angle(s) [rad], of the shape of ``finger_distance``
+        """
+        distance, angle, distance_max = self.gripper_finger_calibration(k)
+        if k not in self._finger_splines:
+            self._finger_splines[k] = CubicSpline(distance, angle)
+        spline = self._finger_splines[k]
+        clipped = np.minimum(np.maximum(np.asarray(finger_distance, dtype=np.float64), 0.0), distance_max)
+        return spline(np.clip(clipped, distance[0], distance[-1]))
 
     def mover_names(self, k: int = 0) -> list[str]:
         """Return the names of the mover bodies of model ``k``, in the order of the mover arrays."""
