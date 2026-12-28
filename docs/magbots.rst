@@ -43,4 +43,5 @@ The MuJoCo models and the inverse kinematics controllers of the following MagBot
 Examples and Tutorials
 ----------------------
 A tutorial on how to integrate MagBots to a custom environment can be found here: :ref:`magbot_tutorial`.
+How to let a MagBot's weight act on its movers: :ref:`model_options`.
 Example environments with MagBots can be found `here <https://github.com/ubi-coro/MagBotSim/blob/main/magbotsim/envs_without_rl_api/magbots>`_.
