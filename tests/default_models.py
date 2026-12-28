@@ -3,9 +3,9 @@
 ##########################################################
 """The MuJoCo model XML that MagBotSim generates for a few environments with their default arguments, as sha256 digests.
 
-``test_model_options.py`` compares them with ``fixtures/default_models.json``, written by this module from MagBotSim before
-the weight and payload options existed (``python -m tests.default_models``), so that the options left at their defaults
-are shown to generate the same models as before.
+``test_model_options.py`` compares them with ``fixtures/default_models.json``, which this module writes
+(``python -m tests.default_models``): the fixture pins the models these environments generate with every model option off,
+so that an option left at its default is shown to change none of them. A deliberate change to a default model rewrites it.
 """
 
 import hashlib

@@ -18,7 +18,8 @@ its weight never reaches its movers. ``weight_on_movers=True`` (an argument of `
   world no longer carries it: the movers do, through the couplings;
 - the mechanism's joint equalities, which couple its joints as its gears and belts do, are made stiff
   (``solref="0.002 1"``). Their default solver reference carries nothing while the mechanism weighs nothing, but under
-  its weight it gives way: the 6D platform would pitch by about 3 degrees and the gripper's platform tilt by about 1 degree.
+  its weight it gives way: the 6D platform would pitch by up to about 3 degrees and the gripper's platform tilt by about
+  1 degree.
 
 The movers' height controller then carries the weight. An impedance controller answers it with its stiffness: a mover
 sinks by the weight it carries over the stiffness in z, and the mechanism pushes its movers apart against the stiffness
