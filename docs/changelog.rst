@@ -31,7 +31,7 @@ General
    translational stiffness of their movers' impedance controllers, which ``weight_on_movers=True`` requires.
    See :ref:`model_options`.
 7. Added a payload on a mover (off by default): ``mover_params['payload']`` with its ``mass``, its planar ``offset`` from
-   the mover's centre and its ``size``. The payload is a gravity-compensated box ``payload_<idx>`` on the mover's top that
+   the mover's center and its ``size``. The payload is a gravity-compensated box ``payload_<idx>`` on the mover's top that
    collides with nothing; its mass and offset are part of the model, and so of a recording. See :ref:`model_options`.
 
 Bug Fixes

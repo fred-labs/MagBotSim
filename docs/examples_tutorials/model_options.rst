@@ -34,7 +34,7 @@ controllers:
     env = GripperMagBotExampleEnv(render_mode=None, weight_on_movers=True, mover_stiffness=np.array([1e5, 1e5, 1e4]))
 
 At rest, at a stiffness of (1e5, 1e5, 1e4) N/m, the movers of the example environments carry their MagBots' whole mass
-(2.23 kg per gripper, 1.39 kg per 6D platform) and sink by 0.75-0.81 mm; the 6D platform stands 0.8 mm lower and stays
+(2.23 kg per gripper, 1.39 kg per 6D platform) and sink by 0.75-0.83 mm; the 6D platform stands 0.8 mm lower and stays
 level within 0.05 degrees, the gripper's platform 2.3 mm lower. The weight a mover carries is the vertical force of the
 constraints on its free joint, ``-data.qfrc_constraint[dof_z]``, which a recording's restored snapshots give.
 
@@ -42,8 +42,8 @@ A Payload on a Mover
 --------------------
 
 ``mover_params['payload']`` puts a payload on the top of a mover: a rigid box named ``payload_<idx>``, with a ``mass``
-(kg, one value or one per mover; 0, the default, is no payload), an ``offset`` (the planar offset (x, y) of its centre
-from the mover's centre, in the mover's frame, m) and a ``size`` (half-sizes, m):
+(kg, one value or one per mover; 0, the default, is no payload), an ``offset`` (the planar offset (x, y) of its center
+from the mover's center, in the mover's frame, m) and a ``size`` (half-sizes, m):
 
 .. code-block:: python
 
@@ -61,7 +61,7 @@ from the mover's centre, in the mover's frame, m) and a ``size`` (half-sizes, m)
         mover_params={'payload': {'mass': np.array([0.8, 0.0]), 'offset': np.array([[0.02, 0.0], [0.0, 0.0]])}},
     )
 
-The payload's mass and inertia move with the mover, so an offset payload shifts the mover's centre of mass by
+The payload's mass and inertia move with the mover, so an offset payload shifts the mover's center of mass by
 :math:`m_p r_p / (m_{mover} + m_p)`. Like the mover, the payload is gravity-compensated: the levitation carries its weight.
 It collides with nothing. Its mass and offset are part of the model, so a recording holds them:
 ``Recording(path).model(k).body('payload_0')`` gives ``mass`` and ``pos``.

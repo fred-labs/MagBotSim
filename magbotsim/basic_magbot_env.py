@@ -100,13 +100,13 @@ class BasicMagBotEnv:
         - payload (dict): A payload carried on top of each mover, off by default. Its keys:
             - mass (float | numpy.ndarray): Mass in kilograms; a single float for all movers or a 1D array (num_movers,) with
               one value per mover. A mover whose payload mass is 0 carries no payload. Default: 0.0 [kg], i.e. no payload
-            - offset (numpy.ndarray): Planar offset (x, y) of the payload's centre from the mover's centre, in the mover's frame;
+            - offset (numpy.ndarray): Planar offset (x, y) of the payload's center from the mover's center, in the mover's frame;
               shape (2,) for all movers or (num_movers, 2). Default: [0.0, 0.0] [m]
             - size (numpy.ndarray): Half-sizes (x, y, z) of the payload box; shape (3,) or (num_movers, 3).
               Default: [0.025, 0.025, 0.025] [m]
 
             The payload is a rigid box named ``payload_<idx>`` that stands on the mover's top surface. Its mass and inertia
-            move with the mover, so an offset payload shifts the mover's centre of mass. Like the mover, it is gravity-compensated,
+            move with the mover, so an offset payload shifts the mover's center of mass. Like the mover, it is gravity-compensated,
             i.e. the levitation carries its weight, and it does not collide with anything.
 
     :param initial_mover_zpos: the initial distance between the bottom of the mover and the top of a tile, defaults to 0.002 [m]
@@ -1220,7 +1220,7 @@ class BasicMagBotEnv:
         the mover.
 
         :param idx_mover: index of the mover
-        :param half_height: the distance between the mover's centre and its top surface [m]
+        :param half_height: the distance between the mover's center and its top surface [m]
         :return: the XML string of the payload body, or None if the mover carries no payload
         """
         mass = float(self.mover_payload_mass[idx_mover])
