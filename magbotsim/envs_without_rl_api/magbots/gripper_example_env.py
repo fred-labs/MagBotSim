@@ -8,9 +8,34 @@ class GripperMagBotExampleEnv(BasicMagBotEnv):
 
     :param render_mode: the mode that is used to render the frames ('human', 'rgb_array' or None), defaults to 'human', i.e. the
         MuJoCo passive viewer in a window. If set to None, no viewer is initialized, e.g. to run without a display.
+    :param weight_on_movers: whether the MagBots' weight acts on their movers, defaults to False (see ``weight_on_movers`` of
+        ``GripperMagBotsAPM4330``). If True, ``mover_stiffness`` must be given.
+    :param mover_stiffness: the translational stiffness (x, y, z) of the movers' impedance controllers [N/m], shape (3,),
+        defaults to None, i.e. (150.0, 150.0, 10). Under ``weight_on_movers=True`` the movers carry the MagBots' weight: they sink
+        by the weight they carry over the stiffness in z, and the mechanism pushes them apart (or together) against the stiffness
+        in x and y, so that at the defaults the mechanisms collapse. ``weight_on_movers=True`` therefore requires a value here,
+        e.g. (1e5, 1e5, 1e4): the movers sink by less than 1 mm and the platform's height stays within a millimetre.
     """
 
-    def __init__(self, use_profile_frame: bool = False, render_mode: str | None = 'human') -> None:
+    def __init__(
+        self,
+        use_profile_frame: bool = False,
+        render_mode: str | None = 'human',
+        weight_on_movers: bool = False,
+        mover_stiffness: np.ndarray | None = None,
+    ) -> None:
+        if weight_on_movers and mover_stiffness is None:
+            raise ValueError(
+                "weight_on_movers=True needs mover_stiffness: at the default stiffness the MagBots' weight collapses their "
+                'mechanisms and sinks their movers into the tiles.'
+            )
+        if mover_stiffness is None:
+            mover_stiffness = np.array([150.0, 150.0, 10.0])
+        mover_stiffness = np.asarray(mover_stiffness, dtype=float)
+        if mover_stiffness.shape != (3,) or not (mover_stiffness > 0).all() or not np.isfinite(mover_stiffness).all():
+            raise ValueError(f'mover_stiffness must be three finite values > 0 (x, y, z), got {mover_stiffness!r}.')
+        self.weight_on_movers = bool(weight_on_movers)
+        self.mover_stiffness = mover_stiffness
         # mover parameters, collision parameters and initial start positions
         mover_mass = np.array([1.264] * 6)
         bumper_mass = np.array([0.05] * 6)
@@ -67,7 +92,7 @@ class GripperMagBotExampleEnv(BasicMagBotEnv):
                 mover_joint_name=self.mover_joint_names[mover_idx],
                 mover_half_height=self.mover_size[mover_idx, 2],
                 joint_mask=np.array([1, 1, 1, 1, 1, 0]),
-                translational_stiffness=np.array([150.0, 150.0, 10.0]),
+                translational_stiffness=self.mover_stiffness,
                 rotational_stiffness=np.array([5.0, 5.0, 0.0]),
             )
             for mover_idx in range(self.num_movers)
@@ -96,6 +121,7 @@ class GripperMagBotExampleEnv(BasicMagBotEnv):
                 indices_mover_c2=self.indices_mover_c2,
                 magbot_params=self.magbot_params,
                 cycle_time=self.cycle_time,
+                weight_on_movers=self.weight_on_movers,
             )
             custom_model_xml_strings = self.magbots.generate_magbot_xml_strings(
                 initial_pos_xyz_mover_c0=mover_qpos[self.indices_mover_c0, :3], custom_model_xml_strings=custom_model_xml_strings
