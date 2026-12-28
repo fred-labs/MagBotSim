@@ -22,11 +22,11 @@ its weight never reaches its movers. ``weight_on_movers=True`` (an argument of `
   1 degree.
 
 The movers' height controller then carries the weight. An impedance controller answers it with its stiffness: a mover
-sinks by the weight it carries over the stiffness in z, and the mechanism pushes its movers apart against the stiffness
-in x and y. At the example environments' default stiffness, (150, 150, 10) N/m for the gripper, its movers sink about
-13 mm, below the tile surface, while its platform rises about 10 mm; at (100, 100, 10) N/m the 6D platform's movers sink
-as far and its platforms fall 15-18 mm. So their ``weight_on_movers=True`` requires ``mover_stiffness``, the
-translational stiffness (x, y, z) of the movers' impedance controllers:
+sinks by the weight it carries, its adapter's included, over the stiffness in z, and the mechanism pushes its movers
+apart against the stiffness in x and y. At the example environments' default stiffness, (150, 150, 10) N/m for the
+gripper, its movers sink about 13 mm, below the tile surface, while its platform rises about 10 mm; at (100, 100, 10)
+N/m the 6D platform's movers sink as far and its platforms fall 15-18 mm. So their ``weight_on_movers=True`` requires
+``mover_stiffness``, the translational stiffness (x, y, z) of the movers' impedance controllers:
 
 .. code-block:: python
 
@@ -37,8 +37,9 @@ translational stiffness (x, y, z) of the movers' impedance controllers:
 
 At rest, at a stiffness of (1e5, 1e5, 1e4) N/m, the movers of the example environments carry their MagBots' whole mass
 (2.23 kg per gripper, 1.39 kg per 6D platform) and sink by 0.75-0.83 mm; the 6D platform stands 0.8 mm lower and stays
-level within 0.05 degrees, the gripper's platform 2.3 mm lower. The weight a mover carries is the vertical force of the
-constraints on its free joint, ``-data.qfrc_constraint[dof_z]``, which a recording's restored snapshots give.
+level within 0.05 degrees, the gripper's platform 2.3 mm lower. The weight a mover carries from its MagBot is the vertical
+force of the constraints on its free joint, ``-data.qfrc_constraint[dof_z]``, which a recording's restored snapshots give;
+its adapter, a body of the mover (0.065 kg on the 6D platform's movers, 0.076 kg on the gripper's), weighs on it besides.
 
 A hold this stiff follows a jump of its pose target at once, with or without the weight: where the first setpose puts a
 mover's target away from where the environment built it, or the inverse kinematics moves a target in one cycle (the
