@@ -10,6 +10,7 @@ dimensionality
 DoF
 dofadr
 effector
+equalities
 Emika
 env
 euler
