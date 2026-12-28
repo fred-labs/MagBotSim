@@ -1,4 +1,5 @@
 from dataclasses import dataclass
+import weakref
 import numpy as np
 import mujoco
 from mujoco import MjModel, MjData
@@ -80,6 +81,8 @@ class GripperMagBotsAPM4330:
         self._finger_distance_grid = None
         self._finger_angle_grid = None
         self._finger_distance_to_angle_spline: CubicSpline | None = None
+        # the model the calibration was built from, held weakly so that a recorder keeping this object does not keep the model
+        self._finger_calibration_model: weakref.ref[MjModel] | None = None
         self.finger_distance_min = None
         self.finger_distance_max = None
 
@@ -146,6 +149,25 @@ class GripperMagBotsAPM4330:
         self._finger_distance_to_angle_spline = CubicSpline(self._finger_distance_grid, self._finger_angle_grid)
         self.finger_distance_min = float(self._finger_distance_grid[0])
         self.finger_distance_max = float(self._finger_distance_grid[-1])
+        self._finger_calibration_model = weakref.ref(model)
+
+    def _record_model_arrays(self) -> None:
+        """Store the finger calibration with the model it was built from in the recording, if the environment is recorded,
+        so that a reader maps a requested finger distance to the finger angle as ``gripperSetPose2MoverSetPose()`` does.
+        """
+        if self._recorder is None or self._finger_calibration_model is None:
+            return
+        model = self._finger_calibration_model()
+        if model is None:
+            return
+        self._recorder.model_arrays(
+            model,
+            {
+                'gripper_finger_distance': self._finger_distance_grid,
+                'gripper_finger_angle': self._finger_angle_grid,
+                'gripper_finger_distance_max': np.float64(self.magbot_params.f_d_max),
+            },
+        )
 
     def finger_distance_to_angle(self, finger_distance: np.ndarray) -> np.ndarray:
         """Convert a desired distance between the two finger pads to the corresponding finger (jaw) angle.
@@ -234,6 +256,8 @@ class GripperMagBotsAPM4330:
             self.magbot_masses[idx_magbot] = model.body(body_name).subtreemass[0]
         # update yaw estimator
         self.reset_yaw_extractor()
+        # last, so that a recording that refuses the calibration leaves the MagBots updated for the model
+        self._record_model_arrays()
 
     def control_gripper(
         self, model: MjModel, data: MjData, mover_poses_d: np.ndarray, current_mover_qpos: np.ndarray, current_mover_qvels: np.ndarray
@@ -1126,6 +1150,8 @@ class GripperMagBotsAPM4330:
         """
         if self._recorder is not None:
             self._recorder.command('gripper_setpose_requested', gripper_pose_d)
+            # the inverse kinematics reads f_d_max on every call: a value other than the recorded one is refused
+            self._record_model_arrays()
         num_samples = gripper_pose_d.shape[0]
         if isinstance(z_m, float):
             z_m = np.array([z_m] * num_samples)

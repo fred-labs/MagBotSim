@@ -2,6 +2,7 @@
 # Copyright (c) 2026 Bielefeld University                #
 ##########################################################
 
+import dataclasses
 import shutil
 import tracemalloc
 
@@ -280,6 +281,228 @@ def test_gripper_mover_yaw_is_the_continuous_finger_drive(tmp_path, no_viewer):
     quat = rec_file.mover_qpos()[:, 2, 3:]
     yaw = np.unwrap(np.arctan2(2 * (quat[:, 0] * quat[:, 3] + quat[:, 1] * quat[:, 2]), 1 - 2 * (quat[:, 2] ** 2 + quat[:, 3] ** 2)))
     assert yaw[-1] < -2 * np.pi
+    env.close()
+
+
+def test_gripper_finger_calibration_gives_back_the_inverse_kinematics_angle(tmp_path, no_viewer):
+    from magbotsim.envs_without_rl_api.magbots.gripper_example_env import GripperMagBotExampleEnv
+
+    env = GripperMagBotExampleEnv()
+    gripper = env.magbots
+    f_d_max = gripper.magbot_params.f_d_max
+    # inside the calibrated range, at its ends, and past the inverse kinematics' clip on both sides
+    distances = [(0.0, 0.006), (0.012, f_d_max + 0.005), (-0.01, gripper.finger_distance_min / 2), (f_d_max, 0.0105)]
+    with Recorder(env, tmp_path / 'gripper.npz') as rec:
+        for d in distances:
+            setposes = gripper_setposes()
+            setposes[:, 6] = d
+            env.step(gripper_setposes=setposes, single_track=False, num_cycles=3)
+    rec_file = Recording(rec.path)
+    distance, angle, distance_max = rec_file.gripper_finger_calibration(0)
+    assert np.array_equal(distance, gripper._finger_distance_grid)
+    assert np.array_equal(angle, gripper._finger_angle_grid)
+    assert distance_max == f_d_max
+    # once per model, not per cycle
+    assert [name for name in np.load(rec.path).files if 'gripper_finger' in name] == [
+        'model_000000_gripper_finger_distance',
+        'model_000000_gripper_finger_angle',
+        'model_000000_gripper_finger_distance_max',
+    ]
+
+    requested = rec_file.command('gripper_setpose_requested')
+    angle_read = rec_file.gripper_finger_distance_to_angle(requested[:, :, 6])
+    assert angle_read.shape == requested.shape[:2]
+    given = np.isfinite(requested[:, :, 6])
+    assert np.array_equal(angle_read[given], gripper.finger_distance_to_angle(np.clip(requested[:, :, 6][given], 0.0, f_d_max)))
+    # the angle the inverse kinematics turned the finger's mover to: c_m2 = s_m2 * f + a + c (a and c are 0 here)
+    angle_ik = rec_file.command('gripper_mover_setpose')[:, :, 2, 5] / gripper.magbot_params.s_m2
+    assert np.allclose(angle_read[given], angle_ik[given], rtol=0, atol=1e-12)
+    assert np.isnan(rec_file.gripper_finger_distance_to_angle(np.nan))
+    env.close()
+
+
+def test_gripper_finger_calibration_is_recorded_with_each_model(tmp_path, no_viewer):
+    from magbotsim.envs_without_rl_api.magbots.gripper_example_env import GripperMagBotExampleEnv
+
+    env = GripperMagBotExampleEnv()
+    start_xy = env.get_mover_qpos(mover_names=env.mover_names, add_noise=False)[:, :2]
+    calibrations = []
+    with Recorder(env, tmp_path / 'gripper.npz') as rec:
+        env.step(gripper_setposes=gripper_setposes(0.01), single_track=False, num_cycles=2)
+        calibrations.append((env.magbots._finger_distance_grid, env.magbots._finger_angle_grid))
+        env.reload_model(start_xy + 0.05)
+        calibrations.append((env.magbots._finger_distance_grid, env.magbots._finger_angle_grid))
+        env.step(gripper_setposes=gripper_setposes(0.01) + [0.05, 0.05, 0, 0, 0, 0, 0], single_track=False, num_cycles=2)
+    rec_file = Recording(rec.path)
+    assert rec_file.num_models == 2
+    # each model's own: the reloaded model is calibrated anew, with the MagBots built for it
+    for k, (distance_k, angle_k) in enumerate(calibrations):
+        distance, angle, _ = rec_file.gripper_finger_calibration(k)
+        assert np.array_equal(distance, distance_k)
+        assert np.array_equal(angle, angle_k)
+    env.close()
+
+
+def test_a_recording_does_not_keep_the_models_a_gripper_was_calibrated_on(tmp_path, no_viewer):
+    import gc
+    import weakref
+
+    from magbotsim.envs_without_rl_api.magbots.gripper_example_env import GripperMagBotExampleEnv
+
+    env = GripperMagBotExampleEnv()
+    start_xy = env.get_mover_qpos(mover_names=env.mover_names, add_noise=False)[:, :2]
+    with Recorder(env, tmp_path / 'gripper.npz'):
+        models = [weakref.ref(env.model)]
+        for i in range(2):
+            env.reload_model(start_xy + 0.01 * (i + 1))
+            models.append(weakref.ref(env.model))
+        gc.collect()
+        # only the current model is alive while recording; the hooked grippers do not hold the earlier ones
+        assert [m() is not None for m in models] == [False, False, True]
+    env.close()
+
+
+def test_a_calibration_built_before_the_recording_switches_to_its_model_is_recorded_with_it(tmp_path, no_viewer):
+    from magbotsim.envs_without_rl_api.magbots.gripper_example_env import GripperMagBotExampleEnv
+
+    env = GripperMagBotExampleEnv()
+    start_xy = env.get_mover_qpos(mover_names=env.mover_names, add_noise=False)[:, :2]
+    with Recorder(env, tmp_path / 'gripper.npz') as rec:
+        env.step(gripper_setposes=gripper_setposes(0.01), single_track=False, num_cycles=2)
+        gripper = env.magbots  # the hooked gripper, which the XML callback replaces
+        model_xml_str = env.generate_model_xml_string(
+            mover_start_xy_pos=start_xy + 0.05,
+            mover_goal_xy_pos=None,
+            custom_xml_strings=env._custom_xml_string_callback(custom_model_xml_strings=env.custom_model_xml_strings_before_cb),
+        )
+        env.magbots = gripper
+        # the new model is set and calibrated while the environment still holds the previous model's data, by a gripper
+        # whose calibration differs from the previous model's
+        env.magbots.magbot_params = dataclasses.replace(env.magbots.magbot_params, f_d_max=0.016)
+        env.model = mujoco.MjModel.from_xml_string(model_xml_str)
+        env.magbots.update_cached_mujoco_data(env.model)
+        env.data = mujoco.MjData(env.model)
+        mujoco.mj_forward(env.model, env.data)
+        env.update_cached_mover_mujoco_data()
+        for controller in env.impedance_controllers:
+            controller.update_cached_mujoco_data(env.model)
+        env.step(gripper_setposes=gripper_setposes(0.01) + [0.05, 0.05, 0, 0, 0, 0, 0], single_track=False, num_cycles=2)
+    rec_file = Recording(rec.path)
+    assert rec_file.num_models == 2
+    assert rec_file.gripper_finger_calibration(0)[2] == 0.017
+    distance, angle, distance_max = rec_file.gripper_finger_calibration(1)
+    assert np.array_equal(distance, env.magbots._finger_distance_grid)
+    assert np.array_equal(angle, env.magbots._finger_angle_grid)
+    assert distance_max == 0.016
+    env.close()
+
+
+def test_a_model_switched_to_just_before_close_is_recorded_with_its_calibration(tmp_path, no_viewer):
+    from magbotsim.envs_without_rl_api.magbots.gripper_example_env import GripperMagBotExampleEnv
+
+    env = GripperMagBotExampleEnv()
+    start_xy = env.get_mover_qpos(mover_names=env.mover_names, add_noise=False)[:, :2]
+    with Recorder(env, tmp_path / 'gripper.npz') as rec:
+        env.step(gripper_setposes=gripper_setposes(0.01), single_track=False, num_cycles=2)
+        gripper = env.magbots  # the hooked gripper, which the XML callback replaces
+        model_xml_str = env.generate_model_xml_string(
+            mover_start_xy_pos=start_xy + 0.05,
+            mover_goal_xy_pos=None,
+            custom_xml_strings=env._custom_xml_string_callback(custom_model_xml_strings=env.custom_model_xml_strings_before_cb),
+        )
+        env.magbots = gripper
+        # a new model and data, calibrated on, and the recording closed before they are evaluated
+        env.model = mujoco.MjModel.from_xml_string(model_xml_str)
+        env.data = mujoco.MjData(env.model)
+        gripper.update_cached_mujoco_data(env.model)
+    rec_file = Recording(rec.path)
+    assert rec_file.num_models == 2
+    assert np.array_equal(rec_file.gripper_finger_calibration(1)[0], gripper._finger_distance_grid)
+    # the closed recorder holds none of the MagBots: the environment and its gripper can be recorded again
+    assert gripper._recorder is None
+    assert env._recorder is None
+    gripper.update_cached_mujoco_data(env.model)
+    env.close()
+
+
+def test_a_recorder_whose_hooks_fail_leaves_the_environment_unrecorded(tmp_path, no_viewer):
+    from magbotsim.envs_without_rl_api.magbots.gripper_example_env import GripperMagBotExampleEnv
+
+    env = GripperMagBotExampleEnv()
+
+    def fail():
+        raise RecordingError('refused')
+
+    env.magbots._record_model_arrays = fail
+    with pytest.raises(RecordingError, match='refused'):
+        Recorder(env, tmp_path / 'failed.npz')
+    assert env._recorder is None
+    assert env.magbots._recorder is None
+    assert mujoco.get_mjcb_control() is None
+    del env.magbots._record_model_arrays
+    with Recorder(env, tmp_path / 'gripper.npz') as rec:
+        env.step(gripper_setposes=gripper_setposes(0.01), single_track=False, num_cycles=2)
+    Recording(rec.path).gripper_finger_calibration(0)
+    env.close()
+
+
+def test_a_refused_calibration_leaves_the_gripper_updated_for_its_model(tmp_path, no_viewer, monkeypatch):
+    from magbotsim.envs_without_rl_api.magbots.gripper_example_env import GripperMagBotExampleEnv
+
+    env = GripperMagBotExampleEnv()
+    gripper = env.magbots
+    with Recorder(env, tmp_path / 'gripper.npz') as rec:
+        env.step(gripper_setposes=gripper_setposes(0.01), single_track=False, num_cycles=2)
+
+        def refuse(model, arrays):
+            raise RecordingError('refused')
+
+        monkeypatch.setattr(rec, 'model_arrays', refuse)
+        del gripper.magbot_masses
+        with pytest.raises(RecordingError, match='refused'):
+            gripper.update_cached_mujoco_data(env.model)
+        assert gripper.magbot_masses.shape == (gripper.num_magbots,)
+        monkeypatch.undo()
+    env.close()
+
+
+def test_a_model_without_a_gripper_has_no_finger_calibration(tmp_path):
+    env = BasicMagBotEnv(layout_tiles=np.ones((2, 2)), num_movers=1, render_mode=None)
+    with Recorder(env, tmp_path / 'free.npz') as rec:
+        mujoco.mj_step(env.model, env.data)
+    with pytest.raises(RecordingError, match='no gripper finger calibration'):
+        Recording(rec.path).gripper_finger_distance_to_angle(0.01)
+
+
+def test_a_model_holds_one_value_of_an_array(tmp_path):
+    env = BasicMagBotEnv(layout_tiles=np.ones((2, 2)), num_movers=1, render_mode=None)
+    with Recorder(env, tmp_path / 'free.npz') as rec:
+        rec.model_arrays(env.model, {'calibration': np.arange(3.0)})
+        rec.model_arrays(env.model, {'calibration': np.arange(3.0)})
+        rec.model_arrays(mujoco.MjModel.from_xml_string('<mujoco/>'), {'calibration': np.zeros(3)})  # another model's
+        mujoco.mj_step(env.model, env.data)
+    assert np.array_equal(np.load(rec.path)['model_000000_calibration'], np.arange(3.0))
+
+    # a second value fails the recording, even where the caller catches the error: the run goes on with a value it lacks
+    rec = Recorder(env, tmp_path / 'refused.npz')
+    rec.model_arrays(env.model, {'calibration': np.arange(3.0)})
+    with pytest.raises(RecordingError, match='other values'):
+        rec.model_arrays(env.model, {'calibration': np.zeros(3)})
+    with pytest.raises(RecordingError, match='incomplete'):
+        rec.close()
+
+
+def test_a_finger_distance_bound_changed_after_the_calibration_fails_the_recording(tmp_path, no_viewer):
+    from magbotsim.envs_without_rl_api.magbots.gripper_example_env import GripperMagBotExampleEnv
+
+    env = GripperMagBotExampleEnv()
+    with pytest.raises(RecordingError, match='incomplete'):
+        with Recorder(env, tmp_path / 'gripper.npz'):
+            env.step(gripper_setposes=gripper_setposes(0.016), single_track=False, num_cycles=2)
+            # the inverse kinematics clips at the new bound from now on, while the recording holds the calibrated one
+            env.magbots.magbot_params = dataclasses.replace(env.magbots.magbot_params, f_d_max=0.012)
+            with pytest.raises(RecordingError, match='gripper_finger_distance_max'):
+                env.step(gripper_setposes=gripper_setposes(0.016), single_track=False, num_cycles=2)
     env.close()
 
 

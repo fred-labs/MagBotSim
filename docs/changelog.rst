@@ -18,6 +18,12 @@ General
 4. Documented that the c-rotations returned by ``GripperMagBotsAPM4330.gripperSetPose2MoverSetPose()`` (and recorded as
    ``gripper_mover_setpose``) are continuous angles, not wrapped: the finger's mover turns about -182 rad per rad of finger
    angle, i.e. about -61 rad at a finger distance of 0.01 m and about -125 rad when fully open.
+5. Added the gripper MagBot's finger calibration to recordings, once per model: the finger distances and angles it samples
+   when it loads the model, and the largest finger distance its inverse kinematics accepts.
+   ``Recording.gripper_finger_distance_to_angle()`` maps a requested finger distance to the finger angle as the inverse
+   kinematics did, and ``Recording.gripper_finger_calibration()`` returns the samples. A MagBot stores such arrays with the
+   model they were computed from through ``Recorder.model_arrays()``; a model holds one value of each, so a gripper whose
+   ``f_d_max`` changes while its model is recorded fails the recording. See :ref:`recording`.
 
 Bug Fixes
 ^^^^^^^^^
