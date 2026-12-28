@@ -55,7 +55,8 @@ ENVS = {
 
 def model_digests(monkeypatch=None) -> dict[str, str]:
     """The sha256 of the last model XML each environment of ``ENVS`` generates, with MagBotSim's install directory replaced
-    by a placeholder (the mesh paths name it)."""
+    by a placeholder (the mesh paths name it).
+    """
     generated = []
     original = BasicMagBotEnv.generate_model_xml_string
 
