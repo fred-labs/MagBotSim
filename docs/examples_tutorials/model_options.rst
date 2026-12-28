@@ -42,7 +42,7 @@ constraints on its free joint, ``-data.qfrc_constraint[dof_z]``, which a recordi
 A hold this stiff follows its pose targets within a cycle, with or without the weight: where the first setpose puts a
 mover's target away from where the environment built it, or the inverse kinematics moves a target in one cycle (the
 gripper's switch to single-track mode moves a target by 18 mm), the mover jumps there, at several m/s and up to about
-1000 m/s². A profiled setpose avoids that.
+1000 m/s².
 
 A Payload on a Mover
 --------------------
