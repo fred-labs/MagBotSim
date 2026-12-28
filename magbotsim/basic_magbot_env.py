@@ -97,6 +97,18 @@ class BasicMagBotEnv:
 
             Default: [1.0, 0.005, 0.0001]
 
+        - payload (dict): A payload carried on top of each mover, off by default. Its keys:
+            - mass (float | numpy.ndarray): Mass in kilograms; a single float for all movers or a 1D array (num_movers,) with
+              one value per mover. A mover whose payload mass is 0 carries no payload. Default: 0.0 [kg], i.e. no payload
+            - offset (numpy.ndarray): Planar offset (x, y) of the payload's center from the mover's center, in the mover's frame;
+              shape (2,) for all movers or (num_movers, 2). Default: [0.0, 0.0] [m]
+            - size (numpy.ndarray): Half-sizes (x, y, z) of the payload box; shape (3,) or (num_movers, 3).
+              Default: [0.025, 0.025, 0.025] [m]
+
+            The payload is a rigid box named ``payload_<idx>`` that stands on the mover's top surface. Its mass and inertia
+            move with the mover, so an offset payload shifts the mover's center of mass. Like the mover, it is gravity-compensated,
+            i.e. the levitation carries its weight, and it does not collide with anything.
+
     :param initial_mover_zpos: the initial distance between the bottom of the mover and the top of a tile, defaults to 0.002 [m]
     :param table_height: the height of a table on which the tiles are placed, defaults to 0.4 [m]
     :param std_noise: the standard deviation of a Gaussian with zero mean used to add noise, defaults to 1e-5. The standard
@@ -286,6 +298,7 @@ class BasicMagBotEnv:
         )
 
         self._check_mover_config(initial_mover_start_xy_pos, initial_mover_goal_xy_pos)
+        self._resolve_mover_payload(mover_params.get('payload'))
 
         # collision detection
         if collision_params is None:
@@ -1171,6 +1184,57 @@ class BasicMagBotEnv:
 
         return (asset_str, body_str, geom_name)
 
+    def _resolve_mover_payload(self, payload: dict[str, Any] | None) -> None:
+        """Resolve the ``payload`` entry of ``mover_params`` into one mass, offset and half-size per mover
+        (``mover_payload_mass``: (num_movers,), ``mover_payload_offset``: (num_movers, 2), ``mover_payload_size``:
+        (num_movers, 3)) and check them.
+
+        :param payload: the ``payload`` entry of ``mover_params``, or None for no payload
+        """
+        payload = {} if payload is None else dict(payload)
+        unknown = set(payload) - {'mass', 'offset', 'size'}
+        if unknown:
+            raise ValueError(f"Unknown key(s) {sorted(unknown)} in mover_params['payload']; supported: 'mass', 'offset', 'size'.")
+
+        def per_mover(value: Any, width: int | None, what: str) -> np.ndarray:
+            arr = np.asarray(value, dtype=float)
+            shape_one, shape_all = ((), (self.num_movers,)) if width is None else ((width,), (self.num_movers, width))
+            if arr.shape == shape_one:
+                arr = np.broadcast_to(arr, shape_all).copy()
+            if arr.shape != shape_all:
+                raise ValueError(f"mover_params['payload']['{what}'] must have shape {shape_one} or {shape_all}, got {arr.shape}.")
+            if not np.isfinite(arr).all():
+                raise ValueError(f"mover_params['payload']['{what}'] must be finite.")
+            return arr
+
+        self.mover_payload_mass = per_mover(payload.get('mass', 0.0), None, 'mass')
+        self.mover_payload_offset = per_mover(payload.get('offset', [0.0, 0.0]), 2, 'offset')
+        self.mover_payload_size = per_mover(payload.get('size', [0.025, 0.025, 0.025]), 3, 'size')
+        if (self.mover_payload_mass < 0).any():
+            raise ValueError("mover_params['payload']['mass'] must be >= 0.")
+        if (self.mover_payload_size[self.mover_payload_mass > 0] <= 0).any():
+            raise ValueError("mover_params['payload']['size'] must be > 0 for every mover that carries a payload.")
+
+    def _generate_mover_payload_xml_string(self, idx_mover: int, half_height: float) -> str | None:
+        """Generate the MuJoCo XML string of the payload a mover carries (see ``mover_params['payload']``), as a child body of
+        the mover.
+
+        :param idx_mover: index of the mover
+        :param half_height: the distance between the mover's center and its top surface [m]
+        :return: the XML string of the payload body, or None if the mover carries no payload
+        """
+        mass = float(self.mover_payload_mass[idx_mover])
+        if mass <= 0.0:
+            return None
+        ox, oy = self.mover_payload_offset[idx_mover]
+        sx, sy, sz = self.mover_payload_size[idx_mover]
+        return (
+            f'\n\t\t\t<body name="payload_{idx_mover}" pos="{ox} {oy} {half_height + sz}" gravcomp="1">'
+            + f'\n\t\t\t\t<geom name="payload_geom_{idx_mover}" type="box" size="{sx} {sy} {sz}" mass="{mass}" '
+            + 'contype="0" conaffinity="0" material="orange"/>'
+            + '\n\t\t\t</body>'
+        )
+
     def _generate_profile_frame_xml_strings(self) -> tuple[str, str]:
         """Build static frame assets and bodies from exposed grid edges, with tiles on the left.
 
@@ -1423,6 +1487,10 @@ class BasicMagBotEnv:
             else:
                 mover_x, mover_y = mover_start_xy_pos[idx, 0], mover_start_xy_pos[idx, 1]
 
+            additional_body_xml_str = mover_body_xml_strs[idx]
+            payload_xml_str = self._generate_mover_payload_xml_string(idx, half_height=z_pos - self.initial_mover_zpos)
+            if payload_xml_str is not None:
+                additional_body_xml_str = payload_xml_str + (additional_body_xml_str or '')
             mover_asset_xml_str, mover_body_xml_str, _ = self._generate_mover_xml_strings(
                 idx,
                 mover_x,
@@ -1433,7 +1501,7 @@ class BasicMagBotEnv:
                 mover_shape,
                 mover_size,
                 friction,
-                mover_body_xml_strs[idx],
+                additional_body_xml_str,
             )
 
             if mover_asset_xml_str:

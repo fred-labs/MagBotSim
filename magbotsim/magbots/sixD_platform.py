@@ -6,6 +6,7 @@ import numpy as np
 import mujoco
 from mujoco import MjModel, MjData
 from gymnasium import logger
+from magbotsim.magbots import weight
 from magbotsim.utils import rotations_utils, mujoco_utils
 
 
@@ -17,13 +18,20 @@ class SixDPlatformMagBotsAPM4330:
         x-axis) of a platform
     :param indices_mover_b: a numpy array of shape (num_magbots,) containing all indices of movers controlling the beta-rotation (around
         y-axis) of a platform
+    :param weight_on_movers: whether the MagBots' weight acts on their movers, defaults to False. If False, every body of a
+        MagBot is gravity-compensated and its weight never reaches the movers. If True, gravity acts on the mechanism and the
+        mover adapters, the platform gets a vertical slide joint (``platform_z_<idx>``) beside its planar joints, so that the
+        movers carry the weight through the couplings, and the mechanism's joint equalities are made stiff
+        (``solref="0.002 1"``) so that they keep the mechanism's shape under its weight. The movers' height controller then
+        has to carry the weight: with an impedance controller, the movers sink by the weight they carry over its stiffness in z.
     """
 
     # the ``magbotsim.Recorder`` recording the environment that holds these MagBots, None if it is not recorded
     _recorder = None
 
-    def __init__(self, num_magbots: int, indices_mover_a: np.ndarray, indices_mover_b: np.ndarray) -> None:
+    def __init__(self, num_magbots: int, indices_mover_a: np.ndarray, indices_mover_b: np.ndarray, weight_on_movers: bool = False) -> None:
         self.num_magbots = num_magbots
+        self.weight_on_movers = bool(weight_on_movers)
         self.magbots = []
 
         # minimum and maximum mover distance
@@ -243,6 +251,8 @@ class SixDPlatformMagBotsAPM4330:
                 '\t\t\t</body>',
             ]
             mover_body_a_xml_str = '\n'.join(mover_body_a_list)
+            if self.weight_on_movers:
+                mover_body_a_xml_str = weight.weigh_bodies(mover_body_a_xml_str)
             mover_body_xml_strs[self.indices_mover_a[idx_magbot]] = mover_body_a_xml_str
             # mover b
             mover_body_b_list = [
@@ -253,6 +263,8 @@ class SixDPlatformMagBotsAPM4330:
                 '\t\t\t</body>',
             ]
             mover_body_b_xml_str = '\n'.join(mover_body_b_list)
+            if self.weight_on_movers:
+                mover_body_b_xml_str = weight.weigh_bodies(mover_body_b_xml_str)
             mover_body_xml_strs[self.indices_mover_b[idx_magbot]] = mover_body_b_xml_str
             custom_model_xml_strings['custom_mover_body_xml_str_list'] = mover_body_xml_strs
 
@@ -483,6 +495,10 @@ class SixDPlatformMagBotsAPM4330:
                 '\t\t</body>',
             ]
             platform_magbot_xml_str = '\n'.join(platform_magbot_list)
+            if self.weight_on_movers:
+                platform_magbot_xml_str = weight.add_vertical_slide(
+                    weight.weigh_bodies(platform_magbot_xml_str), f'platform_yaw_{idx_magbot}', f'platform_z_{idx_magbot}'
+                )
             custom_worldbody_xml_str = custom_model_xml_strings.get('custom_worldbody_xml_str', None)
             if custom_worldbody_xml_str is not None:
                 custom_worldbody_xml_str += platform_magbot_xml_str
@@ -560,6 +576,8 @@ class SixDPlatformMagBotsAPM4330:
                 '\t</equality>',
             ]
             equality_xml_str = '\n'.join(equality_list)
+            if self.weight_on_movers:
+                equality_xml_str = weight.stiffen_joint_equalities(equality_xml_str)
             custom_outworldbody_xml_str = custom_model_xml_strings.get('custom_outworldbody_xml_str', None)
             if custom_outworldbody_xml_str is not None:
                 custom_outworldbody_xml_str += equality_xml_str

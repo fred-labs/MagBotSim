@@ -1,0 +1,6 @@
+{
+  "SixDPlatformMagBotExampleEnv": "20d0c16f0b8f16120c54a728829af92772b6e03a34be45862aa4bc33f55a639c",
+  "GripperMagBotExampleEnv": "ddebe11fa550502c1999a2186c211aec9cd4de6bf2ed0c934226e2921b787e80",
+  "LongHorizonGlobalTrajectoryPlanningEnv-v0": "eae1ccea3efc8bc6953065f3c6ba09386d16093bce38961b649393755eb98ae3",
+  "StateBasedPushBoxEnv-v0": "a11fe9efe366686ea0a2802a8e398b66edc273171a65cd8e49adcdd1ebf716ef"
+}

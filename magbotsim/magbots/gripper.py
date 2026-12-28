@@ -4,6 +4,7 @@ import numpy as np
 import mujoco
 from mujoco import MjModel, MjData
 from scipy.interpolate import CubicSpline
+from magbotsim.magbots import weight
 from magbotsim.utils import rotations_utils, mujoco_utils
 from magbotsim.utils.rotations_utils import ContinuousYawExtractor
 
@@ -43,6 +44,12 @@ class GripperMagBotsAPM4330:
     :param indices_mover_c2: a numpy array of shape (num_magbots,) containing all indices of movers attached to connection 2
     :param magbot_params: an instance of GripperMagBotsAPM4330Params
     :param cycle_time: the cycle time used in the BasicMagBotEnv (usually 1ms)
+    :param weight_on_movers: whether the MagBots' weight acts on their movers, defaults to False. If False, every body of a
+        MagBot is gravity-compensated and its weight never reaches the movers. If True, gravity acts on the mechanism and the
+        mover adapters, the gripper gets a vertical slide joint (``gripper_z_<idx>``) beside its planar joints, so that the
+        movers carry the weight through the couplings, and the mechanism's joint equalities are made stiff
+        (``solref="0.002 1"``) so that they keep the mechanism's shape under its weight. The movers' height controller then
+        has to carry the weight: with an impedance controller, the movers sink by the weight they carry over its stiffness in z.
     """
 
     # the ``magbotsim.Recorder`` recording the environment that holds these MagBots, None if it is not recorded
@@ -56,8 +63,10 @@ class GripperMagBotsAPM4330:
         indices_mover_c2: np.ndarray,
         magbot_params: GripperMagBotsAPM4330Params,
         cycle_time: float,
+        weight_on_movers: bool = False,
     ) -> None:
         self.num_magbots = num_magbots
+        self.weight_on_movers = bool(weight_on_movers)
         self.magbots = []
         self.magbot_params = magbot_params
 
@@ -432,6 +441,8 @@ class GripperMagBotsAPM4330:
                 '\t\t\t</body>',
             ]
             mover_body_c0_xml_str = '\n'.join(mover_body_c0_list)
+            if self.weight_on_movers:
+                mover_body_c0_xml_str = weight.weigh_bodies(mover_body_c0_xml_str)
             mover_body_xml_strs[self.indices_mover_c0[idx_magbot]] = mover_body_c0_xml_str
             # mover connection 1
             mover_body_c1_list = [
@@ -450,6 +461,8 @@ class GripperMagBotsAPM4330:
                 '\t\t\t</body>',
             ]
             mover_body_c1_xml_str = '\n'.join(mover_body_c1_list)
+            if self.weight_on_movers:
+                mover_body_c1_xml_str = weight.weigh_bodies(mover_body_c1_xml_str)
             mover_body_xml_strs[self.indices_mover_c1[idx_magbot]] = mover_body_c1_xml_str
             custom_model_xml_strings['custom_mover_body_xml_str_list'] = mover_body_xml_strs
             # mover connection 2
@@ -469,6 +482,8 @@ class GripperMagBotsAPM4330:
                 '\t\t\t</body>',
             ]
             mover_body_c2_xml_str = '\n'.join(mover_body_c2_list)
+            if self.weight_on_movers:
+                mover_body_c2_xml_str = weight.weigh_bodies(mover_body_c2_xml_str)
             mover_body_xml_strs[self.indices_mover_c2[idx_magbot]] = mover_body_c2_xml_str
             custom_model_xml_strings['custom_mover_body_xml_str_list'] = mover_body_xml_strs
 
@@ -916,6 +931,10 @@ class GripperMagBotsAPM4330:
                     '\t\t<site name="world_ref" pos="0 0 0" euler="0 0 0" rgba="0 0 0 0"/>',
                 )
             gripper_magbot_xml_str = '\n'.join(gripper_magbot_list)
+            if self.weight_on_movers:
+                gripper_magbot_xml_str = weight.add_vertical_slide(
+                    weight.weigh_bodies(gripper_magbot_xml_str), f'gripper_yaw_{idx_magbot}', f'gripper_z_{idx_magbot}'
+                )
             custom_worldbody_xml_str = custom_model_xml_strings.get('custom_worldbody_xml_str', None)
             if custom_worldbody_xml_str is not None:
                 custom_worldbody_xml_str += gripper_magbot_xml_str
@@ -977,6 +996,8 @@ class GripperMagBotsAPM4330:
                 '\t</equality>',
             ]
             gripper_equality_xml_str = '\n'.join(gripper_equality_list)
+            if self.weight_on_movers:
+                gripper_equality_xml_str = weight.stiffen_joint_equalities(gripper_equality_xml_str)
             custom_outworldbody_xml_str = custom_model_xml_strings.get('custom_outworldbody_xml_str', None)
             if custom_outworldbody_xml_str is not None:
                 custom_outworldbody_xml_str += gripper_equality_xml_str

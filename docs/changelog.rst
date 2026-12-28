@@ -24,6 +24,15 @@ General
    kinematics did, and ``Recording.gripper_finger_calibration()`` returns the samples. A MagBot stores such arrays with the
    model they were computed from through ``Recorder.model_arrays()``; a model holds one value of each, so a gripper whose
    ``f_d_max`` changes while its model is recorded fails the recording. See :ref:`recording`.
+6. Added the model option ``weight_on_movers`` (off by default) to ``SixDPlatformMagBotsAPM4330``,
+   ``GripperMagBotsAPM4330`` and their example environments: gravity acts on the mechanism and the mover adapters, the
+   MagBot slides vertically, so its movers carry its weight through the couplings, and the mechanism's joint equalities are
+   made stiff so that it keeps its shape under the weight. The example environments take ``mover_stiffness``, the
+   translational stiffness of their movers' impedance controllers, which ``weight_on_movers=True`` requires.
+   See :ref:`model_options`.
+7. Added a payload on a mover (off by default): ``mover_params['payload']`` with its ``mass``, its planar ``offset`` from
+   the mover's center and its ``size``. The payload is a gravity-compensated box ``payload_<idx>`` on the mover's top that
+   collides with nothing; its mass and offset are part of the model, and so of a recording. See :ref:`model_options`.
 
 Bug Fixes
 ^^^^^^^^^
