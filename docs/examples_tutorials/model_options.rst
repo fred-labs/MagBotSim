@@ -39,10 +39,10 @@ At rest, at a stiffness of (1e5, 1e5, 1e4) N/m, the movers of the example enviro
 level within 0.05 degrees, the gripper's platform 2.3 mm lower. The weight a mover carries is the vertical force of the
 constraints on its free joint, ``-data.qfrc_constraint[dof_z]``, which a recording's restored snapshots give.
 
-A hold this stiff follows its pose targets within a cycle, with or without the weight: where the first setpose puts a
+A hold this stiff follows a jump of its pose target at once, with or without the weight: where the first setpose puts a
 mover's target away from where the environment built it, or the inverse kinematics moves a target in one cycle (the
-gripper's switch to single-track mode moves a target by 18 mm), the mover jumps there, at several m/s and up to about
-1000 m/s².
+gripper's switch to single-track mode moves one mover's target by about 0.16 m at rest), the mover jumps after it, at
+more than 10 m/s.
 
 A Payload on a Mover
 --------------------
