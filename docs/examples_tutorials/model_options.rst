@@ -23,9 +23,10 @@ its weight never reaches its movers. ``weight_on_movers=True`` (an argument of `
 
 The movers' height controller then carries the weight. An impedance controller answers it with its stiffness: a mover
 sinks by the weight it carries over the stiffness in z, and the mechanism pushes its movers apart against the stiffness
-in x and y. At the example environments' default stiffness the mechanisms would collapse, so their
-``weight_on_movers=True`` requires ``mover_stiffness``, the translational stiffness (x, y, z) of the movers' impedance
-controllers:
+in x and y. At the example environments' default stiffness, (150, 150, 10) N/m for the gripper, its movers sink about
+13 mm, below the tile surface, while its platform rises about 10 mm; at (100, 100, 10) N/m the 6D platform's movers sink
+as far and its platforms fall 15-18 mm. So their ``weight_on_movers=True`` requires ``mover_stiffness``, the
+translational stiffness (x, y, z) of the movers' impedance controllers:
 
 .. code-block:: python
 

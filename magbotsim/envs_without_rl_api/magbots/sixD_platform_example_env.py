@@ -17,7 +17,8 @@ class SixDPlatformMagBotExampleEnv(BasicMagBotEnv):
     :param mover_stiffness: the translational stiffness (x, y, z) of the movers' impedance controllers [N/m], shape (3,),
         defaults to None, i.e. (100.0, 100.0, 10). Under ``weight_on_movers=True`` the movers carry the MagBots' weight: they sink
         by the weight they carry over the stiffness in z, and the mechanism pushes them apart (or together) against the stiffness
-        in x and y, so that at the defaults the mechanisms collapse. ``weight_on_movers=True`` therefore requires a value here,
+        in x and y: at the defaults the movers sink about 13 mm, below the tile surface, and the platforms fall 15-18 mm.
+        ``weight_on_movers=True`` therefore requires a value here,
         e.g. (1e5, 1e5, 1e4): the movers sink by less than 1 mm and the platform's height stays within a millimeter.
     """
 
@@ -30,8 +31,8 @@ class SixDPlatformMagBotExampleEnv(BasicMagBotEnv):
     ) -> None:
         if weight_on_movers and mover_stiffness is None:
             raise ValueError(
-                "weight_on_movers=True needs mover_stiffness: at the default stiffness the MagBots' weight collapses their "
-                'mechanisms and sinks their movers into the tiles.'
+                "weight_on_movers=True needs mover_stiffness: at the default stiffness the MagBots' weight sinks their movers "
+                'about 13 mm, below the tile surface, and lowers their platforms 15-18 mm.'
             )
         if mover_stiffness is None:
             mover_stiffness = np.array([100.0, 100.0, 10.0])
