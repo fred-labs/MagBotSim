@@ -765,6 +765,21 @@ def test_a_timed_out_episode_is_recorded_as_ended(env_id, tmp_path):
     env.close()
 
 
+@pytest.mark.parametrize('env_id', ['LongHorizonGlobalTrajectoryPlanningEnv-v0', 'LongHorizonGlobalTrajectoryPlanningEnvRelative-v0'])
+def test_the_requested_action_is_the_one_given_to_step(env_id, tmp_path):
+    """The relative environment clips the action before the base class's ``step()``; the recording holds what the caller gave."""
+    env = gym.make(env_id, layout_tiles=np.ones((4, 4)), num_movers=1, show_2D_plot=False, render_mode=None).unwrapped
+    env.reset(seed=0)
+    action = np.array([1000.0, -1000.0], dtype=env.action_space.dtype)
+    with Recorder(env, tmp_path / 'action.npz') as rec:
+        env.step(action)
+        env.step(action=action)
+    rec_file = Recording(rec.path)
+    assert (rec_file.command('action_requested') == action).all()
+    assert (np.abs(rec_file.command('action_applied')) <= env.action_space.high).all()
+    env.close()
+
+
 @pytest.mark.parametrize('flags', [(True, False), (False, True), (False, False)])
 def test_the_end_of_an_episode_follows_an_overridden_step(flags, tmp_path):
     """Whatever the base class decided, an ``episode_end`` is recorded if and only if the environment's own ``step()`` returns one."""

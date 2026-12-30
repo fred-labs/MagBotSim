@@ -139,7 +139,7 @@ class Recorder:
 
         self._error: BaseException | None = None
         self._hooked: list[Any] = []
-        # the step() that records the end of an episode, and the one set on the environment itself before it, if any
+        # the step() that records the action and the end of an episode, and the one set on the environment itself before it, if any
         self._recorded_step: Any = None
         self._replaced_step: Any = None
         self._num_parts = 0
@@ -510,9 +510,9 @@ class Recorder:
         return params
 
     def _attach_step(self) -> None:
-        """Record the end of an episode from the flags ``step()`` of a single-agent environment returns to its caller. A subclass
-        may override ``step()`` and change the flags of the base class, so the environment's outermost ``step()`` is wrapped, on
-        this environment only and until the recording ends.
+        """Record the action a caller gives to ``step()`` of a single-agent environment, and the end of an episode from the flags
+        it returns to the caller. A subclass may override ``step()`` and change the action before, or the flags after, the base
+        class's, so the environment's outermost ``step()`` is wrapped, on this environment only and until the recording ends.
         """
         env = self.env
         if not isinstance(env, magbotsim.BasicMagBotSingleAgentEnv):
@@ -521,8 +521,10 @@ class Recorder:
         step = env.step
 
         @functools.wraps(step)
-        def recorded_step(*args: Any, **kwargs: Any) -> Any:
-            result = step(*args, **kwargs)
+        def recorded_step(action: Any, *args: Any, **kwargs: Any) -> Any:
+            if env._recorder is self:
+                self.command('action_requested', action)
+            result = step(action, *args, **kwargs)
             _, _, terminated, truncated, _ = result
             if env._recorder is self and (terminated or truncated):
                 self.event('episode_end', terminated=terminated, truncated=truncated)
