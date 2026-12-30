@@ -804,6 +804,26 @@ def test_the_end_of_an_episode_follows_an_overridden_step(flags, tmp_path):
     env.close()
 
 
+def test_a_step_with_an_interface_of_its_own_is_recorded(tmp_path):
+    """A recorder passes on what the caller gives, whatever its name; an action that is no array is recorded as the base class gets it."""
+
+    class DictActionEnv(LongHorizonGlobalTrajectoryPlanningEnv):
+        def step(self, command):
+            return super().step(command['xy'] if isinstance(command, dict) else command)
+
+    env = DictActionEnv(layout_tiles=np.ones((4, 4)), num_movers=1, show_2D_plot=False, render_mode=None)
+    env.reset(seed=0)
+    actions = [np.full(env.action_space.shape, value, dtype=env.action_space.dtype) for value in (0.1, 0.2, 0.3)]
+    step_before = env.step
+    with Recorder(env, tmp_path / 'interface.npz') as rec:
+        env.step({'xy': actions[0]})
+        env.step(command=actions[1])
+        step_before(actions[2])  # not the recorder's step()
+    requested = Recording(rec.path).command('action_requested')
+    assert np.array_equal(np.unique(requested[~np.isnan(requested).any(axis=1)], axis=0), np.array(actions, dtype=np.float64))
+    env.close()
+
+
 def test_an_environment_without_a_model_is_refused(tmp_path):
     env = BasicMagBotEnv(layout_tiles=np.ones((3, 3)), num_movers=1, render_mode=None, build_model=False)
     with pytest.raises(RecordingError, match='no MuJoCo model'):

@@ -144,6 +144,8 @@ class Recorder:
         # the step() that records the action and the end of an episode, and the one set on the environment itself before it, if any
         self._recorded_step: Any = None
         self._replaced_step: Any = None
+        # whether the action of the step() being executed is recorded as the caller gave it
+        self._action_recorded = False
         self._num_parts = 0
         self._num_snapshots = 0
         self._num_cycles = 0
@@ -229,6 +231,13 @@ class Recorder:
         :param value: the mover's value
         """
         self.command(name, value, index=self._mover_index[controller.mover_joint_name], count=len(self._mover_index))
+
+    def base_action(self, action: Any) -> None:
+        """Record the action the base class's ``step()`` gets as the requested one, unless the one the caller gave to the
+        environment's outermost ``step()`` is recorded already (see ``_attach_step()``).
+        """
+        if not self._action_recorded:
+            self.command('action_requested', action)
 
     def model_arrays(self, model: mujoco.MjModel, arrays: dict[str, Any]) -> None:
         """Store arrays with the model being recorded, once per model, e.g. a calibration a MagBot computed from it. Arrays of
@@ -514,7 +523,8 @@ class Recorder:
     def _attach_step(self) -> None:
         """Record the action a caller gives to ``step()`` of a single-agent environment, and the end of an episode from the flags
         it returns to the caller. A subclass may override ``step()`` and change the action before, or the flags after, the base
-        class's, so the environment's outermost ``step()`` is wrapped, on this environment only and until the recording ends.
+        class's, so the environment's outermost ``step()`` is wrapped, on this environment only and until the recording ends. An
+        action that is no array of numbers, e.g. a dictionary, is recorded as the base class's ``step()`` gets it.
         """
         env = self.env
         if not isinstance(env, magbotsim.BasicMagBotSingleAgentEnv):
@@ -523,10 +533,20 @@ class Recorder:
         step = env.step
 
         @functools.wraps(step)
-        def recorded_step(action: Any, *args: Any, **kwargs: Any) -> Any:
-            if env._recorder is self:
-                self.command('action_requested', action)
-            result = step(action, *args, **kwargs)
+        def recorded_step(*args: Any, **kwargs: Any) -> Any:
+            given = args or tuple(kwargs.values())
+            if env._recorder is self and given:
+                try:
+                    action = np.array(given[0], dtype=np.float64)
+                except (TypeError, ValueError):
+                    pass  # no array of numbers: base_action() records what the base class gets
+                else:
+                    self.command('action_requested', action)
+                    self._action_recorded = True
+            try:
+                result = step(*args, **kwargs)
+            finally:
+                self._action_recorded = False
             _, _, terminated, truncated, _ = result
             if env._recorder is self and (terminated or truncated):
                 self.event('episode_end', terminated=terminated, truncated=truncated)

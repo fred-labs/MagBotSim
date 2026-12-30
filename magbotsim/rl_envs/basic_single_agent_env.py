@@ -225,6 +225,8 @@ class BasicMagBotSingleAgentEnv(BasicMagBotEnv, gym.Env, ABC):
                 - whether the truncation condition is satisfied
                 - auxiliary information contained in the 'info' dictionary
         """
+        if self._recorder is not None:
+            self._recorder.base_action(action)
         # make sure that shape is correct and action is within action space
         if not isinstance(action, int):
             assert action.shape == self.action_space.shape, 'action dim != action_space dim'

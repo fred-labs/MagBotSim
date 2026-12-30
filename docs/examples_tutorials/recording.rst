@@ -112,6 +112,8 @@ What a Recording Does Not Hold
   a snapshot restores the world, but continuing a run from it with the same controller is not the same run.
 * The actions of multi-agent environments, whose ``step()`` is the environment's own; their states and collisions are
   recorded.
+* The ends of episodes of a ``step`` method that was looked up before the recorder started (``step = env.step``): the recorder
+  replaces the environment's ``step()`` while it records.
 * Commands of controllers and MagBots that the environment does not hold as attributes.
 * Changes to a model during the run: each model is stored as it is when first seen. ``DockingHandover`` writes the pose of a
   station weld into the model when it parks a rail mount, so a snapshot restored after a rail mount was parked during the
@@ -299,7 +301,8 @@ given, and is cleared at a reset and when a new model is loaded.
      - Meaning
    * - ``action_requested``
      - action shape
-     - the action given to ``step()`` of a single-agent environment, before it is clipped to the action space
+     - the action given to ``step()`` of a single-agent environment, before it is clipped to the action space;
+       one that is no array of numbers, e.g. a dictionary, as the environment passes it to the base class's ``step()``
    * - ``action_applied``
      - environment-specific
      - the action after the clip and ``_step_callback()``, i.e. the action the environment applies in each cycle
@@ -354,7 +357,8 @@ Events
    * - ``episode_end``
      - ``step()`` of a single-agent environment returns ``terminated`` or ``truncated``. ``terminated``, ``truncated``.
        A truncation by a Gymnasium wrapper, e.g. the ``TimeLimit`` of ``gym.make()``, happens outside the environment and
-       is not recorded; the episode's end is then the following ``reset``
+       is not recorded; the episode's end is then the following ``reset``. The event of an environment that calls ``reset()``
+       within its own ``step()`` follows that ``reset``
    * - ``mover_collision``
      - ``check_mover_collision()`` detects a collision in the current state (no ``mover_qpos`` given); ``movers``: the
        names of the movers checked
