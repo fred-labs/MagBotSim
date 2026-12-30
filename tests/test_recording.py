@@ -13,6 +13,7 @@ import pytest
 
 import magbotsim
 from magbotsim import BasicMagBotEnv, BasicMagBotMultiAgentEnv, Recorder, Recording
+from magbotsim.rl_envs.trajectory_planning.long_horizon_global_trajectory_planning_env import LongHorizonGlobalTrajectoryPlanningEnv
 from magbotsim.utils import recording
 from magbotsim.utils.recording import RecordingError, RecordingIncompleteError
 
@@ -742,4 +743,47 @@ def test_documented_example(tmp_path):
     assert height.shape == (len(run), 3)
     assert np.all(np.isfinite(distance_01))
     assert isinstance(contacts, list)
+    env.close()
+
+
+@pytest.mark.parametrize('env_id', ['LongHorizonGlobalTrajectoryPlanningEnv-v0', 'LongHorizonGlobalTrajectoryPlanningEnvRelative-v0'])
+def test_a_timed_out_episode_is_recorded_as_ended(env_id, tmp_path):
+    """These environments recompute the truncation after the base class's ``step()``; the event follows what the caller gets."""
+    env = gym.make(env_id, layout_tiles=np.ones((4, 4)), num_movers=1, show_2D_plot=False, render_mode=None, timeout_steps=3).unwrapped
+    env.reset(seed=0)
+    with Recorder(env, tmp_path / 'timeout.npz') as rec:
+        for seed in (1, 2):
+            truncated = False
+            while not truncated:
+                _, _, terminated, truncated, _ = env.step(np.zeros(env.action_space.shape))
+                assert not terminated
+            env.reset(seed=seed)
+    rec_file = Recording(rec.path)
+    events = [(kind, info) for kind, info in zip(rec_file.event_kind, rec_file.event_info, strict=True) if kind in ('episode_end', 'reset')]
+    assert [kind for kind, _ in events] == ['episode_end', 'reset'] * 2
+    assert events[0][1] == {'terminated': False, 'truncated': True}
+    env.close()
+
+
+@pytest.mark.parametrize('flags', [(True, False), (False, True), (False, False)])
+def test_the_end_of_an_episode_follows_an_overridden_step(flags, tmp_path):
+    """Whatever the base class decided, an ``episode_end`` is recorded if and only if the environment's own ``step()`` returns one."""
+
+    class OverriddenStepEnv(LongHorizonGlobalTrajectoryPlanningEnv):
+        def step(self, action):
+            observation, reward, _, _, info = super().step(action)
+            return observation, reward, *flags, info
+
+    # timeout_steps=1: the class it overrides truncates every step
+    env = OverriddenStepEnv(layout_tiles=np.ones((4, 4)), num_movers=1, show_2D_plot=False, render_mode=None, timeout_steps=1)
+    env.reset(seed=0)
+    with Recorder(env, tmp_path / 'overridden.npz') as rec:
+        env.step(np.zeros(env.action_space.shape))
+    assert 'step' not in vars(env)  # the recorder leaves the environment as it was
+    env.step = own_step = env.step
+    Recorder(env, tmp_path / 'own_step.npz').close()
+    assert env.step is own_step
+    rec_file = Recording(rec.path)
+    expected = [{'terminated': flags[0], 'truncated': flags[1]}] if any(flags) else []
+    assert [info for kind, info in zip(rec_file.event_kind, rec_file.event_info, strict=True) if kind == 'episode_end'] == expected
     env.close()

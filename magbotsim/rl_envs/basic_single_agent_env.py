@@ -312,11 +312,8 @@ class BasicMagBotSingleAgentEnv(BasicMagBotEnv, gym.Env, ABC):
             reward = reward[0]
 
         self._on_step_end_callback(observation)
-        if self._recorder is not None:
-            if other_collision:
-                self._recorder.event('other_collision', info=collision_info)
-            if terminated or truncated:
-                self._recorder.event('episode_end', terminated=terminated, truncated=truncated)
+        if self._recorder is not None and other_collision:
+            self._recorder.event('other_collision', info=collision_info)
 
         return observation, reward, terminated, truncated, info
 

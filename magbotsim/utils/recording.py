@@ -139,6 +139,9 @@ class Recorder:
 
         self._error: BaseException | None = None
         self._hooked: list[Any] = []
+        # the step() that records the end of an episode, and the one set on the environment itself before it, if any
+        self._recorded_step: Any = None
+        self._replaced_step: Any = None
         self._num_parts = 0
         self._num_snapshots = 0
         self._num_cycles = 0
@@ -170,6 +173,7 @@ class Recorder:
         _ACTIVE_RECORDERS.append(self)
         env._recorder = self
         try:
+            self._attach_step()
             self._attach_hooks()
         except BaseException:
             self._detach()
@@ -321,6 +325,11 @@ class Recorder:
             _uninstall_callback()
         if self.env._recorder is self:
             self.env._recorder = None
+        if self._recorded_step is not None and vars(self.env).get('step') is self._recorded_step:
+            del self.env.step
+            if self._replaced_step is not None:
+                self.env.step = self._replaced_step
+        self._recorded_step = self._replaced_step = None
         for obj in self._hooked:
             if obj._recorder is self:
                 obj._recorder = None
@@ -499,6 +508,28 @@ class Recorder:
         params = dict(bound.arguments)
         params.pop(next(iter(params)))  # self
         return params
+
+    def _attach_step(self) -> None:
+        """Record the end of an episode from the flags ``step()`` of a single-agent environment returns to its caller. A subclass
+        may override ``step()`` and change the flags of the base class, so the environment's outermost ``step()`` is wrapped, on
+        this environment only and until the recording ends.
+        """
+        env = self.env
+        if not isinstance(env, magbotsim.BasicMagBotSingleAgentEnv):
+            return
+        self._replaced_step = vars(env).get('step')
+        step = env.step
+
+        @functools.wraps(step)
+        def recorded_step(*args: Any, **kwargs: Any) -> Any:
+            result = step(*args, **kwargs)
+            _, _, terminated, truncated, _ = result
+            if env._recorder is self and (terminated or truncated):
+                self.event('episode_end', terminated=terminated, truncated=truncated)
+            return result
+
+        self._recorded_step = recorded_step
+        env.step = recorded_step
 
     def _attach_hooks(self) -> None:
         """Connect the impedance controllers and MagBots the environment holds as attributes (directly or in a list) to this
