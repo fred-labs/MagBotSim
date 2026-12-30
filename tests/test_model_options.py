@@ -6,6 +6,7 @@ mover): both off by default, and each against a closed-form expectation.
 """
 
 import json
+import re
 
 import gymnasium as gym
 import mujoco
@@ -13,7 +14,7 @@ import numpy as np
 import pytest
 
 import magbotsim
-from magbotsim import Recorder, Recording
+from magbotsim import GripperMagBotsAPM4330, Recorder, Recording, SixDPlatformMagBotsAPM4330
 from magbotsim.envs_without_rl_api.magbots.gripper_example_env import GripperMagBotExampleEnv
 from magbotsim.envs_without_rl_api.magbots.sixD_platform_example_env import SixDPlatformMagBotExampleEnv
 from magbotsim.magbots import weight
@@ -132,6 +133,18 @@ def test_weight_is_carried_by_the_movers(kind, no_window):
     m0, d0 = off.model, off.data
     carried_off = [-d0.qfrc_constraint[mover_dof_z(m0, m0.body(n).id)] for n in off.mover_names]
     np.testing.assert_allclose(carried_off, 0.0, atol=2e-3)  # N
+
+
+@pytest.mark.parametrize('weight_on_movers', [False, True])
+@pytest.mark.parametrize('magbot_class', [SixDPlatformMagBotsAPM4330, GripperMagBotsAPM4330])
+def test_weight_acts_on_the_adapters_of_movers_attached_at_run_time(magbot_class, weight_on_movers):
+    """Without mover indices every mover can be attached at run time and has an adapter, which weighs only with the option."""
+    num_movers = magbot_class.NUM_CONNECTIONS + 1
+    magbots = magbot_class(num_magbots=1, num_movers=num_movers, weight_on_movers=weight_on_movers)
+    parts = magbots.generate_magbot_xml_strings(np.array([[0.5, 0.5, 0.001]]), {'custom_mover_body_xml_str_list': [None] * num_movers})
+    adapters = parts['custom_mover_body_xml_str_list']
+    gravcomp = '0' if weight_on_movers else '1'
+    assert [re.findall(r'gravcomp="([^"]*)"', adapter) for adapter in adapters] == [[gravcomp]] * num_movers
 
 
 @pytest.mark.parametrize('kind', ['sixd', 'gripper'])
