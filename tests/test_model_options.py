@@ -19,7 +19,7 @@ from magbotsim.envs_without_rl_api.magbots.gripper_example_env import GripperMag
 from magbotsim.envs_without_rl_api.magbots.sixD_platform_example_env import SixDPlatformMagBotExampleEnv
 from magbotsim.magbots import weight
 
-from tests import default_models
+from tests import default_models, test_docking_stations as docking
 
 gym.register_envs(magbotsim)
 
@@ -145,6 +145,42 @@ def test_weight_acts_on_the_adapters_of_movers_attached_at_run_time(magbot_class
     adapters = parts['custom_mover_body_xml_str_list']
     gravcomp = '0' if weight_on_movers else '1'
     assert [re.findall(r'gravcomp="([^"]*)"', adapter) for adapter in adapters] == [[gravcomp]] * num_movers
+
+
+def test_a_parked_gripper_with_its_weight_needs_a_larger_switch_tol(monkeypatch):
+    """Its weight moves a parked gripper's rail mounts by more than the default ``switch_tol`` of the handover, which then picks up
+    only some of them; the documented 3 mm picks up all.
+    """
+
+    class WeightedGripper(GripperMagBotsAPM4330):
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, **{'weight_on_movers': True, **kwargs})
+
+    monkeypatch.setitem(docking.NUM_MOVERS, WeightedGripper, docking.NUM_MOVERS[GripperMagBotsAPM4330])
+    monkeypatch.setitem(docking.STATION_CLASSES, WeightedGripper, docking.STATION_CLASSES[GripperMagBotsAPM4330])
+    handover, model = docking._make_model(WeightedGripper)
+    data = mujoco.MjData(model)
+    mujoco.mj_forward(model, data)
+    handover.park_all(model, data, np.zeros((1, handover.num_connections), dtype=int))
+    mover_dofs = np.concatenate([np.arange(6) + model.joint(f'mover_joint_{i}').dofadr[0] for i in range(handover.magbots.num_movers)])
+    for _ in range(1000):
+        data.qvel[mover_dofs] = 0.0  # nothing levitates the free movers of this scene
+        mujoco.mj_step(model, data)
+
+    # the movers dock at the nominal poses and leave along the take-out axis
+    poses = handover.stations[0].get_mover_poses(z_m=docking.MOVER_Z)
+    for i, pose in enumerate(poses):
+        docking._set_mover_pose(model, data, i, pose[:2], pose[5])
+    set_positions = np.array([data.qpos[model.joint(f'mover_joint_{i}').qposadr[0] :][:2] for i in range(handover.magbots.num_movers)])
+    _, take_out_axis = docking._axes(handover)
+    shift = np.linalg.norm(handover.get_rail_mount_xy(data)[0] - poses[:, :2], axis=1)
+    assert 0.001 < shift.max() < 0.0025
+    for switch_tol, all_picked_up in ((handover.switch_tol, False), (0.003, True)):
+        handover.switch_tol = switch_tol
+        handover.reset_handover_detection()
+        handover.update(model, data, set_positions)
+        handover.update(model, data, set_positions + 0.01 * take_out_axis)
+        assert handover.magbots.connections_carried.all() == all_picked_up
 
 
 @pytest.mark.parametrize('kind', ['sixd', 'gripper'])

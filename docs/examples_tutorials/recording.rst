@@ -312,7 +312,8 @@ given, and is cleared at a reset and when a new model is loaded.
    * - ``mover_wrench_applied``
      - (movers, 6)
      - the forces and torques after ``ctrl_callback()``, as written to ``ctrl``; NaN for masked joints, e.g. the c-rotation
-       of a mover attached to a MagBot, which the MagBot's own actuator turns
+       of a mover attached to a MagBot, which the MagBot's own actuator turns. In the cycle of a pick-up, a
+       ``DockingHandover`` updated after the controllers clears the c-torque in ``ctrl``, not in this array
    * - ``platform_setpose_requested``
      - (samples, 6)
      - the platform pose (x, y, z [m], Euler angles xyz [rad]) given to the 6D-platform MagBot's inverse kinematics

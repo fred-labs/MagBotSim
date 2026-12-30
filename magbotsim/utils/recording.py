@@ -121,6 +121,8 @@ class Recorder:
         env = getattr(env, 'unwrapped', env)
         if not isinstance(env, magbotsim.BasicMagBotEnv):
             raise TypeError(f'a Recorder records an environment based on BasicMagBotEnv, not {type(env).__name__}')
+        if getattr(env, 'model', None) is None:
+            raise RecordingError('this environment has no MuJoCo model to record, e.g. because it was created with build_model=False')
         if env._recorder is not None:
             raise RecordingError('this environment is already being recorded')
         if int(every_n_cycles) < 1:

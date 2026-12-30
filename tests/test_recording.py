@@ -802,3 +802,10 @@ def test_the_end_of_an_episode_follows_an_overridden_step(flags, tmp_path):
     expected = [{'terminated': flags[0], 'truncated': flags[1]}] if any(flags) else []
     assert [info for kind, info in zip(rec_file.event_kind, rec_file.event_info, strict=True) if kind == 'episode_end'] == expected
     env.close()
+
+
+def test_an_environment_without_a_model_is_refused(tmp_path):
+    env = BasicMagBotEnv(layout_tiles=np.ones((3, 3)), num_movers=1, render_mode=None, build_model=False)
+    with pytest.raises(RecordingError, match='no MuJoCo model'):
+        Recorder(env, tmp_path / 'no_model.npz')
+    assert not (tmp_path / 'no_model.npz').exists()
