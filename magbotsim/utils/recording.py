@@ -144,8 +144,8 @@ class Recorder:
         # the step() that records the action and the end of an episode, and the one set on the environment itself before it, if any
         self._recorded_step: Any = None
         self._replaced_step: Any = None
-        # whether the action of the step() being executed is recorded as the caller gave it
-        self._action_recorded = False
+        # the action the caller gave to the step() being executed, None if there is none or it is no array of numbers
+        self._given_action: np.ndarray | None = None
         self._num_parts = 0
         self._num_snapshots = 0
         self._num_cycles = 0
@@ -233,11 +233,11 @@ class Recorder:
         self.command(name, value, index=self._mover_index[controller.mover_joint_name], count=len(self._mover_index))
 
     def base_action(self, action: Any) -> None:
-        """Record the action the base class's ``step()`` gets as the requested one, unless the one the caller gave to the
-        environment's outermost ``step()`` is recorded already (see ``_attach_step()``).
+        """Record the requested action when the base class's ``step()`` begins: the one the caller gave to the environment's
+        outermost ``step()`` (see ``_attach_step()``), which a ``reset()`` or a new model within that ``step()`` clears, or else
+        the one the base class gets.
         """
-        if not self._action_recorded:
-            self.command('action_requested', action)
+        self.command('action_requested', action if self._given_action is None else self._given_action)
 
     def model_arrays(self, model: mujoco.MjModel, arrays: dict[str, Any]) -> None:
         """Store arrays with the model being recorded, once per model, e.g. a calibration a MagBot computed from it. Arrays of
@@ -550,20 +550,21 @@ class Recorder:
         @functools.wraps(step)
         def recorded_step(*args: Any, **kwargs: Any) -> Any:
             action = given_action(args, kwargs) if env._recorder is self else None
-            previous_action, previous_cycles = self._commands.get('action_requested'), self._num_cycles
+            names = ('action_requested', 'action_applied')
+            previous, previous_cycles = {name: self._commands[name] for name in names if name in self._commands}, self._num_cycles
             if action is not None:  # otherwise base_action() records what the base class gets
                 self.command('action_requested', action)
-                self._action_recorded = True
+                self._given_action = action
             try:
                 result = step(*args, **kwargs)
             except BaseException:
                 if self._num_cycles == previous_cycles:  # refused: no cycle ran with this action
-                    self._commands.pop('action_requested', None)
-                    if previous_action is not None:
-                        self._commands['action_requested'] = previous_action
+                    for name in names:
+                        self._commands.pop(name, None)
+                    self._commands.update(previous)
                 raise
             finally:
-                self._action_recorded = False
+                self._given_action = None
             _, _, terminated, truncated, _ = result
             if env._recorder is self and (terminated or truncated):
                 self.event('episode_end', terminated=terminated, truncated=truncated)

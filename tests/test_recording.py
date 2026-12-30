@@ -844,6 +844,49 @@ def test_an_action_step_refuses_is_not_recorded(tmp_path):
     env.close()
 
 
+def test_an_action_refused_after_it_was_clipped_is_not_recorded(tmp_path):
+    class RefusingEnv(LongHorizonGlobalTrajectoryPlanningEnv):
+        refuse = False
+
+        def _before_mujoco_step_callback(self, action):
+            if self.refuse:
+                raise ValueError('refused')
+            return super()._before_mujoco_step_callback(action)
+
+    env = RefusingEnv(layout_tiles=np.ones((4, 4)), num_movers=1, show_2D_plot=False, render_mode=None)
+    env.reset(seed=0)
+    with Recorder(env, tmp_path / 'refused_late.npz') as rec:
+        env.step(np.full(env.action_space.shape, 0.1))
+        env.refuse = True
+        with pytest.raises(ValueError, match='refused'):
+            env.step(np.full(env.action_space.shape, 0.2))
+    rec_file = Recording(rec.path)
+    for name in ('action_requested', 'action_applied'):
+        np.testing.assert_allclose(rec_file.command(name), 0.1, rtol=1e-6)
+    env.close()
+
+
+def test_the_requested_action_outlives_a_reset_within_step(tmp_path):
+    """A ``step()`` that resets before it steps clears the commands; the action the caller gave is recorded with its cycles."""
+
+    class ResettingEnv(LongHorizonGlobalTrajectoryPlanningEnv):
+        def step(self, action):
+            self.reset(seed=1)
+            return super().step(action / 2)
+
+    env = ResettingEnv(layout_tiles=np.ones((4, 4)), num_movers=1, show_2D_plot=False, render_mode=None)
+    env.reset(seed=0)
+    with Recorder(env, tmp_path / 'reset_within_step.npz') as rec:
+        env.step(np.full(env.action_space.shape, 0.2))
+    rec_file = Recording(rec.path)
+    requested, applied = rec_file.command('action_requested'), rec_file.command('action_applied')
+    with_action = ~np.isnan(applied).any(axis=(1, 2))  # (snapshots, movers, 2)
+    assert with_action.sum() >= env.num_cycles
+    np.testing.assert_allclose(requested[with_action], 0.2, rtol=1e-6)
+    np.testing.assert_allclose(applied[with_action], 0.1, rtol=1e-6)
+    env.close()
+
+
 def test_an_action_that_is_not_one_argument_is_recorded_as_the_base_class_gets_it(tmp_path):
     class SplitActionEnv(LongHorizonGlobalTrajectoryPlanningEnv):
         def step(self, *components):
