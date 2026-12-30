@@ -524,7 +524,8 @@ class Recorder:
         """Record the action a caller gives to ``step()`` of a single-agent environment, and the end of an episode from the flags
         it returns to the caller. A subclass may override ``step()`` and change the action before, or the flags after, the base
         class's, so the environment's outermost ``step()`` is wrapped, on this environment only and until the recording ends. An
-        action that is no array of numbers, e.g. a dictionary, is recorded as the base class's ``step()`` gets it.
+        action that is no array of numbers, e.g. a dictionary, or not one argument of ``step()``, is recorded as the base class's
+        ``step()`` gets it. An action ``step()`` refuses before any cycle is not recorded.
         """
         env = self.env
         if not isinstance(env, magbotsim.BasicMagBotSingleAgentEnv):
@@ -532,14 +533,16 @@ class Recorder:
         self._replaced_step = vars(env).get('step')
         step = env.step
         signature = inspect.signature(step)
-        # the action is step()'s first parameter, whatever its name
-        action_param = next(iter(signature.parameters), None)
+        # the action is step()'s first positional parameter, whatever its name
+        action_param = next((p for p in signature.parameters.values() if p.kind is not inspect.Parameter.KEYWORD_ONLY), None)
 
         def given_action(args: tuple, kwargs: dict[str, Any]) -> np.ndarray | None:
+            if action_param is None or action_param.kind is inspect.Parameter.VAR_KEYWORD:
+                return None
             try:
-                action = signature.bind(*args, **kwargs).arguments.get(action_param)
-                if action_param is not None and signature.parameters[action_param].kind is inspect.Parameter.VAR_POSITIONAL:
-                    action = args[0] if args else None
+                action = signature.bind(*args, **kwargs).arguments.get(action_param.name)
+                if action_param.kind is inspect.Parameter.VAR_POSITIONAL:
+                    action = args[0] if len(args) == 1 else None
                 return None if action is None else np.array(action, dtype=np.float64)
             except (TypeError, ValueError):
                 return None  # no array of numbers, or a call step() itself refuses
@@ -547,11 +550,18 @@ class Recorder:
         @functools.wraps(step)
         def recorded_step(*args: Any, **kwargs: Any) -> Any:
             action = given_action(args, kwargs) if env._recorder is self else None
+            previous_action, previous_cycles = self._commands.get('action_requested'), self._num_cycles
             if action is not None:  # otherwise base_action() records what the base class gets
                 self.command('action_requested', action)
                 self._action_recorded = True
             try:
                 result = step(*args, **kwargs)
+            except BaseException:
+                if self._num_cycles == previous_cycles:  # refused: no cycle ran with this action
+                    self._commands.pop('action_requested', None)
+                    if previous_action is not None:
+                        self._commands['action_requested'] = previous_action
+                raise
             finally:
                 self._action_recorded = False
             _, _, terminated, truncated, _ = result

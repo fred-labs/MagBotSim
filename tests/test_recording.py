@@ -828,6 +828,44 @@ def test_a_step_with_an_interface_of_its_own_is_recorded(tmp_path):
     env.close()
 
 
+def test_an_action_step_refuses_is_not_recorded(tmp_path):
+    """An action of a wrong shape, refused before any cycle, leaves the recorded actions readable and the last accepted one last."""
+    env = LongHorizonGlobalTrajectoryPlanningEnv(layout_tiles=np.ones((4, 4)), num_movers=1, show_2D_plot=False, render_mode=None)
+    env.reset(seed=0)
+    action = np.full(env.action_space.shape, 0.1, dtype=env.action_space.dtype)
+    with Recorder(env, tmp_path / 'refused_action.npz') as rec:
+        with pytest.raises(AssertionError):
+            env.step(np.zeros(3))
+        env.step(action)
+        with pytest.raises(AssertionError):
+            env.step(np.zeros(3))
+    requested = Recording(rec.path).command('action_requested')
+    assert (requested == action.astype(np.float64)).all()
+    env.close()
+
+
+def test_an_action_that_is_not_one_argument_is_recorded_as_the_base_class_gets_it(tmp_path):
+    class SplitActionEnv(LongHorizonGlobalTrajectoryPlanningEnv):
+        def step(self, *components):
+            return super().step(np.array(components, dtype=self.action_space.dtype))
+
+    class KeywordActionEnv(LongHorizonGlobalTrajectoryPlanningEnv):
+        def step(self, *, scale=1.0, action):
+            return super().step(action)
+
+    action = np.array([0.1, 0.2])
+    calls = {SplitActionEnv: lambda env: env.step(*action), KeywordActionEnv: lambda env: env.step(scale=2.0, action=action)}
+    for env_class, call in calls.items():
+        env = env_class(layout_tiles=np.ones((4, 4)), num_movers=1, show_2D_plot=False, render_mode=None)
+        env.reset(seed=0)
+        with Recorder(env, tmp_path / f'{env_class.__name__}.npz') as rec:
+            call(env)
+        requested = Recording(rec.path).command('action_requested')
+        assert requested.shape[1:] == action.shape
+        np.testing.assert_allclose(requested, np.broadcast_to(action, requested.shape), rtol=1e-6)
+        env.close()
+
+
 def test_a_calibration_built_on_demand_is_not_recorded(tmp_path, no_viewer):
     """It comes from a model of the gripper's own, not from the recorded one; reading it says that the recording has none."""
     from magbotsim import GripperMagBotsAPM4330
