@@ -844,6 +844,26 @@ def test_an_action_step_refuses_is_not_recorded(tmp_path):
     env.close()
 
 
+def test_an_action_refused_after_a_reset_within_step_is_not_recorded(tmp_path):
+    """A reset evaluates the dynamics, but no control cycle runs with the refused action."""
+
+    class ResettingEnv(LongHorizonGlobalTrajectoryPlanningEnv):
+        def step(self, action):
+            self.reset(seed=1)
+            return super().step(action)
+
+    env = ResettingEnv(layout_tiles=np.ones((4, 4)), num_movers=1, show_2D_plot=False, render_mode=None)
+    env.reset(seed=0)
+    with Recorder(env, tmp_path / 'refused_after_reset.npz') as rec:
+        env.step(np.full(env.action_space.shape, 0.1))
+        with pytest.raises(AssertionError):
+            env.step(np.zeros(3))
+    requested = Recording(rec.path).command('action_requested')
+    assert requested.shape[1:] == env.action_space.shape
+    assert np.isnan(requested[-1]).all()
+    env.close()
+
+
 def test_an_action_refused_after_it_was_clipped_is_not_recorded(tmp_path):
     class RefusingEnv(LongHorizonGlobalTrajectoryPlanningEnv):
         refuse = False
@@ -888,17 +908,30 @@ def test_the_requested_action_outlives_a_reset_within_step(tmp_path):
 
 
 def test_an_action_that_is_not_one_argument_is_recorded_as_the_base_class_gets_it(tmp_path):
-    class SplitActionEnv(LongHorizonGlobalTrajectoryPlanningEnv):
+    class ComponentsEnv(LongHorizonGlobalTrajectoryPlanningEnv):
         def step(self, *components):
             return super().step(np.array(components, dtype=self.action_space.dtype))
+
+    class SplitActionEnv(LongHorizonGlobalTrajectoryPlanningEnv):
+        def step(self, x, y=0.2):
+            return super().step(np.array([x, y], dtype=self.action_space.dtype))
 
     class KeywordActionEnv(LongHorizonGlobalTrajectoryPlanningEnv):
         def step(self, *, scale=1.0, action):
             return super().step(action)
 
+    class ReshapingEnv(LongHorizonGlobalTrajectoryPlanningEnv):
+        def step(self, action):
+            return super().step(np.reshape(action, -1))
+
     action = np.array([0.1, 0.2])
-    calls = {SplitActionEnv: lambda env: env.step(*action), KeywordActionEnv: lambda env: env.step(scale=2.0, action=action)}
-    for env_class, call in calls.items():
+    calls = [
+        (ComponentsEnv, lambda env: env.step(*action)),
+        (SplitActionEnv, lambda env: env.step(action[0])),
+        (KeywordActionEnv, lambda env: env.step(scale=2.0, action=action)),
+        (ReshapingEnv, lambda env: (env.step(action), env.step(action[None]))),
+    ]
+    for env_class, call in calls:
         env = env_class(layout_tiles=np.ones((4, 4)), num_movers=1, show_2D_plot=False, render_mode=None)
         env.reset(seed=0)
         with Recorder(env, tmp_path / f'{env_class.__name__}.npz') as rec:
@@ -907,6 +940,27 @@ def test_an_action_that_is_not_one_argument_is_recorded_as_the_base_class_gets_i
         assert requested.shape[1:] == action.shape
         np.testing.assert_allclose(requested, np.broadcast_to(action, requested.shape), rtol=1e-6)
         env.close()
+
+
+def test_a_step_that_calls_itself_is_one_step(tmp_path):
+    class RepeatingEnv(LongHorizonGlobalTrajectoryPlanningEnv):
+        repeats = 0
+
+        def step(self, action):
+            if self.repeats < 2:
+                self.repeats += 1
+                self.step(action / 2)
+            return super().step(action)
+
+    # timeout_steps=1: every step ends the episode
+    env = RepeatingEnv(layout_tiles=np.ones((4, 4)), num_movers=1, show_2D_plot=False, render_mode=None, timeout_steps=1)
+    env.reset(seed=0)
+    with Recorder(env, tmp_path / 'repeating.npz') as rec:
+        env.step(np.full(env.action_space.shape, 0.2))
+    rec_file = Recording(rec.path)
+    assert list(rec_file.event_kind).count('episode_end') == 1
+    np.testing.assert_allclose(rec_file.command('action_requested'), 0.2, rtol=1e-6)
+    env.close()
 
 
 def test_a_calibration_built_on_demand_is_not_recorded(tmp_path, no_viewer):

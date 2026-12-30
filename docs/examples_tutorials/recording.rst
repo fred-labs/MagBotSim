@@ -304,8 +304,8 @@ given, and is cleared at a reset and when a new model is loaded.
    * - ``action_requested``
      - action shape
      - the action given to ``step()`` of a single-agent environment, before it is clipped to the action space;
-       one that is no array of numbers, e.g. a dictionary, or not one argument, as the environment passes it to the base
-       class's ``step()``. One that ``step()`` refuses before any cycle is not recorded
+       one that has not the shape of the action the environment passes to the base class's ``step()``, e.g. a dictionary or
+       one component of the action, is recorded as passed there. One refused before a control cycle ran with it is not recorded
    * - ``action_applied``
      - environment-specific
      - the action after the clip and ``_step_callback()``, i.e. the action the environment applies in each cycle

@@ -66,6 +66,9 @@ def _write_member(zf: zipfile.ZipFile, name: str, value: Any) -> None:
         np.lib.format.write_array(fh, arr, allow_pickle=False)
 
 
+# the commands a step() of a single-agent environment records of its action
+_ACTION_COMMANDS = ('action_requested', 'action_applied')
+
 # The recorders whose environments are recorded at the moment, and the MuJoCo control callback that serves them.
 # The callback is a ctypes function: a Python callable set with ``mujoco.set_mjcb_control`` makes MuJoCo's model compiler
 # fail, because it is also called for the compiler's internal ``MjData``, which has no Python object.
@@ -146,6 +149,9 @@ class Recorder:
         self._replaced_step: Any = None
         # the action the caller gave to the step() being executed, None if there is none or it is no array of numbers
         self._given_action: np.ndarray | None = None
+        # whether a step() is being executed, and the number of cycles and the action commands before its action was recorded
+        self._in_step = False
+        self._before_action: tuple[int, dict[str, np.ndarray]] | None = None
         self._num_parts = 0
         self._num_snapshots = 0
         self._num_cycles = 0
@@ -234,10 +240,11 @@ class Recorder:
 
     def base_action(self, action: Any) -> None:
         """Record the requested action when the base class's ``step()`` begins: the one the caller gave to the environment's
-        outermost ``step()`` (see ``_attach_step()``), which a ``reset()`` or a new model within that ``step()`` clears, or else
-        the one the base class gets.
+        outermost ``step()`` (see ``_attach_step()``) if it has the shape of the one the base class gets, otherwise the latter.
         """
-        self.command('action_requested', action if self._given_action is None else self._given_action)
+        given = self._given_action
+        self._before_action = (self._num_cycles, {k: v for k, v in self._commands.items() if k in _ACTION_COMMANDS})
+        self.command('action_requested', given if given is not None and given.shape == np.shape(action) else action)
 
     def model_arrays(self, model: mujoco.MjModel, arrays: dict[str, Any]) -> None:
         """Store arrays with the model being recorded, once per model, e.g. a calibration a MagBot computed from it. Arrays of
@@ -523,9 +530,10 @@ class Recorder:
     def _attach_step(self) -> None:
         """Record the action a caller gives to ``step()`` of a single-agent environment, and the end of an episode from the flags
         it returns to the caller. A subclass may override ``step()`` and change the action before, or the flags after, the base
-        class's, so the environment's outermost ``step()`` is wrapped, on this environment only and until the recording ends. An
-        action that is no array of numbers, e.g. a dictionary, or not one argument of ``step()``, is recorded as the base class's
-        ``step()`` gets it. An action ``step()`` refuses before any cycle is not recorded.
+        class's, so the environment's outermost ``step()`` is wrapped, on this environment only and until the recording ends. The
+        action is the first argument of ``step()``, whatever its name; one that has not the shape of the action the base class's
+        ``step()`` gets, e.g. a dictionary or one component of the action, is recorded as the base class gets it. An action that
+        is refused before a control cycle ran with it is not recorded.
         """
         env = self.env
         if not isinstance(env, magbotsim.BasicMagBotSingleAgentEnv):
@@ -533,38 +541,36 @@ class Recorder:
         self._replaced_step = vars(env).get('step')
         step = env.step
         signature = inspect.signature(step)
-        # the action is step()'s first positional parameter, whatever its name
-        action_param = next((p for p in signature.parameters.values() if p.kind is not inspect.Parameter.KEYWORD_ONLY), None)
+        action_param = next(iter(signature.parameters.values()), None)
 
         def given_action(args: tuple, kwargs: dict[str, Any]) -> np.ndarray | None:
-            if action_param is None or action_param.kind is inspect.Parameter.VAR_KEYWORD:
+            if action_param is None:
                 return None
             try:
                 action = signature.bind(*args, **kwargs).arguments.get(action_param.name)
-                if action_param.kind is inspect.Parameter.VAR_POSITIONAL:
-                    action = args[0] if len(args) == 1 else None
+                if action_param.kind is inspect.Parameter.VAR_POSITIONAL and len(args) == 1:
+                    action = args[0]
                 return None if action is None else np.array(action, dtype=np.float64)
             except (TypeError, ValueError):
                 return None  # no array of numbers, or a call step() itself refuses
 
         @functools.wraps(step)
         def recorded_step(*args: Any, **kwargs: Any) -> Any:
-            action = given_action(args, kwargs) if env._recorder is self else None
-            names = ('action_requested', 'action_applied')
-            previous, previous_cycles = {name: self._commands[name] for name in names if name in self._commands}, self._num_cycles
-            if action is not None:  # otherwise base_action() records what the base class gets
-                self.command('action_requested', action)
-                self._given_action = action
+            if self._in_step or env._recorder is not self:  # a step() that calls itself is one step of its caller
+                return step(*args, **kwargs)
+            self._in_step = True
+            self._given_action = given_action(args, kwargs)
             try:
                 result = step(*args, **kwargs)
             except BaseException:
-                if self._num_cycles == previous_cycles:  # refused: no cycle ran with this action
-                    for name in names:
+                if self._before_action is not None and self._before_action[0] == self._num_cycles:
+                    for name in _ACTION_COMMANDS:
                         self._commands.pop(name, None)
-                    self._commands.update(previous)
+                    self._commands.update(self._before_action[1])
                 raise
             finally:
-                self._given_action = None
+                self._in_step = False
+                self._given_action = self._before_action = None
             _, _, terminated, truncated, _ = result
             if env._recorder is self and (terminated or truncated):
                 self.event('episode_end', terminated=terminated, truncated=truncated)
