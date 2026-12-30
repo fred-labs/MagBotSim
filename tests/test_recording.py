@@ -828,6 +828,25 @@ def test_a_step_with_an_interface_of_its_own_is_recorded(tmp_path):
     env.close()
 
 
+def test_a_calibration_built_on_demand_is_not_recorded(tmp_path, no_viewer):
+    """It comes from a model of the gripper's own, not from the recorded one; reading it says that the recording has none."""
+    from magbotsim import GripperMagBotsAPM4330
+    from magbotsim.envs_without_rl_api.magbots.gripper_example_env import GripperMagBotExampleEnv
+
+    env = GripperMagBotExampleEnv(render_mode=None)
+    indices = {name: getattr(env, name) for name in ('indices_mover_c0', 'indices_mover_c1', 'indices_mover_c2')}
+    env.magbots = GripperMagBotsAPM4330(num_magbots=2, num_movers=env.num_movers, **indices)
+    with Recorder(env, tmp_path / 'on_demand.npz') as rec:
+        env.magbots.gripperSetPose2MoverSetPose(np.array([[0.48, 0.36, 0.3, 0, 0, 0, 0.01]] * 2), 0.001, single_track=False)
+        mujoco.mj_step(env.model, env.data)
+    assert env.magbots.finger_distance_max is not None
+    rec_file = Recording(rec.path)
+    assert 'gripper_mover_setpose' in rec_file.command_names
+    with pytest.raises(RecordingError, match='calibration'):
+        rec_file.gripper_finger_calibration()
+    env.close()
+
+
 def test_an_environment_without_a_model_is_refused(tmp_path):
     env = BasicMagBotEnv(layout_tiles=np.ones((3, 3)), num_movers=1, render_mode=None, build_model=False)
     with pytest.raises(RecordingError, match='no MuJoCo model'):

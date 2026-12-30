@@ -115,6 +115,8 @@ What a Recording Does Not Hold
 * The ends of episodes of a ``step`` method that was looked up before the recorder started (``step = env.step``): the recorder
   replaces the environment's ``step()`` while it records.
 * Commands of controllers and MagBots that the environment does not hold as attributes.
+* A finger calibration the gripper MagBot builds on demand, on a model of its own, because its
+  ``update_cached_mujoco_data()`` was not called with the recorded model: ``gripper_finger_calibration()`` then raises an error.
 * Changes to a model during the run: each model is stored as it is when first seen. ``DockingHandover`` writes the pose of a
   station weld into the model when it parks a rail mount, so a snapshot restored after a rail mount was parked during the
   recording has the weld's earlier pose, and the forces and motion computed from it differ from those of the run.
