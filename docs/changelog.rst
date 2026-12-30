@@ -38,7 +38,9 @@ General
    the mover's center and its ``size``. The payload is a gravity-compensated box ``payload_<idx>`` on the mover's top that
    collides with nothing; its mass and offset are part of the model, and so of a recording. See :ref:`model_options`.
 8. The recorded command ``platform_mover_setpose`` holds the movers' poses with Euler angles (xyz), shape
-   (num_samples, 2, 6), as ``SixDPlatformMagBotsAPM4330.platformSetPose2MoverSetPose()`` returns them.
+   (num_samples, 2, 6), as ``SixDPlatformMagBotsAPM4330.platformSetPose2MoverSetPose()`` returns them. It replaces the
+   poses with quaternions, shape (num_samples, 2, 7), that recordings of the fork's version 1.4.0a5 hold under this name,
+   and their separate command ``platform_mover_setpose_euler``.
 
 Bug Fixes
 ^^^^^^^^^
