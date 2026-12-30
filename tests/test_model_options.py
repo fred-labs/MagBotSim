@@ -127,10 +127,11 @@ def test_weight_is_carried_by_the_movers(kind, no_window):
     np.testing.assert_allclose(carried.sum(), magbot_mass * g, rtol=1e-3)
     sink = np.array([off.data.xpos[off.model.body(n).id][2] - d.xpos[b][2] for n, b in zip(off.mover_names, movers, strict=True)])
     np.testing.assert_allclose(sink, (carried + adapters) / STIFF[2], rtol=0.02)
-    # without the option, the couplings carry nothing (below 1 mN)
+    # without the option, the couplings carry nothing: below 2 mN, the solver's residual at the soft welds, which a longer hold
+    # does not lower (under 1e-4 of the MagBots' weight)
     m0, d0 = off.model, off.data
     carried_off = [-d0.qfrc_constraint[mover_dof_z(m0, m0.body(n).id)] for n in off.mover_names]
-    np.testing.assert_allclose(carried_off, 0.0, atol=1e-3)  # N
+    np.testing.assert_allclose(carried_off, 0.0, atol=2e-3)  # N
 
 
 @pytest.mark.parametrize('kind', ['sixd', 'gripper'])

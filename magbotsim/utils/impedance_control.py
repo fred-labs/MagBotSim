@@ -6,7 +6,6 @@ import numpy as np
 import mujoco
 from mujoco import MjModel, MjData
 from magbotsim.utils import mujoco_utils
-from scipy.spatial.transform import Rotation as R
 
 
 class MoverImpedanceController:
@@ -62,6 +61,7 @@ class MoverImpedanceController:
         self.mover_mass = model.body(self.mover_body_id).subtreemass[0]
         self.mover_inertia = self._get_mover_inertia(model)
         self._init_damping()
+        self._cache_model_data(model)
 
         # enable/disable joints
         if joint_mask is None:
@@ -130,14 +130,44 @@ class MoverImpedanceController:
         # only the translational damping depends on the (additional) mass
         self.damping[:3, :3] = 2 * np.sqrt(self.stiffness[:3, :3] * mass)
 
-    def set_joint_mask(self, new_joint_mask: np.ndarray):
-        """Set a new joint mask to control only specified DoFs of a mover with this controller.
+    def validate_joint_mask(self, new_joint_mask: np.ndarray) -> None:
+        """Check a control mask without changing the mask or actuator commands.
 
-        :param new_joint_mask: the new joint mask - a numpy array of shape (6,) which contains only 0 and 1 (1 for controlling a DoF).
+        :param new_joint_mask: a numpy array of shape (6,) containing only 0 and 1 (1 for controlling a DoF).
+        :raises ValueError: if the mask enables a DoF omitted from the generated actuator XML.
         """
         assert new_joint_mask.shape == (6,)
         assert (np.bitwise_or(new_joint_mask == 0, new_joint_mask == 1)).all()
-        self.joint_mask = new_joint_mask.astype(bool)
+        if hasattr(self, 'actuator_names'):
+            missing_dofs = [
+                dof
+                for dof, enabled, name in zip(('x', 'y', 'z', 'a', 'b', 'c'), new_joint_mask, self.actuator_names, strict=True)
+                if enabled and not name
+            ]
+            if missing_dofs:
+                raise ValueError(
+                    f'Cannot enable DoFs {missing_dofs} for {self.mover_joint_name}: no actuators were generated for them. '
+                    'Generate actuator XML with all required DoFs enabled before restricting the control mask.'
+                )
+
+    def set_joint_mask(self, new_joint_mask: np.ndarray, data: MjData | None = None):
+        """Set a new joint mask to control only specified DoFs of a mover with this controller. Note that actuators only exist for the DoFs
+        that were controlled when the actuator XML string was generated (see ``generate_actuator_xml_string()``), i.e. the new joint mask
+        must only enable DoFs with an actuator.
+
+        :param new_joint_mask: the new joint mask - a numpy array of shape (6,) which contains only 0 and 1 (1 for controlling a DoF).
+        :param data: mjData of the MuJoCo environment, defaults to None. If specified, the controls of the actuators of DoFs that are no
+            longer controlled are set to zero, since ``update()`` only sets the controls of the controlled DoFs. Requires
+            ``update_cached_mujoco_data()``.
+        :raises ValueError: if the new mask enables a DoF omitted from the generated actuator XML. Generate actuators for all DoFs
+            needed during operation before restricting the control mask.
+        """
+        self.validate_joint_mask(new_joint_mask)
+        new_joint_mask = new_joint_mask.astype(bool)
+        if data is not None:
+            # the DoFs that were controlled so far have actuators (see above)
+            data.ctrl[self.actuator_ids[self.joint_mask & ~new_joint_mask]] = 0.0
+        self.joint_mask = new_joint_mask
 
     def generate_actuator_xml_string(self, idx_mover: int) -> str:
         """Generate an actuator XML string which can be added to the MuJoCo model XML string. Note that only actuators for DoFs that
@@ -177,11 +207,19 @@ class MoverImpedanceController:
         self.mover_mass = model.body(self.mover_body_id).subtreemass[0]
         self.mover_inertia = self._get_mover_inertia(model)
         self._init_damping()
+        self._cache_model_data(model)
         # actuators
         self.actuator_ids = np.zeros((len(self.actuator_names),), dtype=np.int32)
         for idx_a, actuator_name in enumerate(self.actuator_names):
             if len(actuator_name) > 0:
                 self.actuator_ids[idx_a] = model.actuator(actuator_name).id
+
+    def _cache_model_data(self, model: MjModel) -> None:
+        """Cache what ``update()`` needs from the model in every call: the joint's qvel addresses and Jacobian buffers."""
+        joint = model.joint(self.mover_joint_name)
+        ndim = {int(mujoco.mjtJoint.mjJNT_FREE): 6, int(mujoco.mjtJoint.mjJNT_BALL): 4}.get(int(joint.type[0]), 1)  # as get_joint_qvel
+        self._qvel_slice = slice(joint.dofadr[0], joint.dofadr[0] + ndim)
+        self._jacp, self._jacr = np.zeros((3, model.nv)), np.zeros((3, model.nv))  # mj_jacBody overwrites them
 
     def ctrl_callback(self, ctrl: np.ndarray):
         """A callback that can be used to modify the desired forces and torques computed by the ``update()`` method, e.g. to ensure
@@ -211,24 +249,22 @@ class MoverImpedanceController:
         # update damping if required
         self._update_translational_damping(additional_mass=additional_mass)
 
-        # desired rot mat
-        xmat_d = np.zeros((9,))
+        # desired orientation
         mujoco.mju_normalize4(quat_d)
-        mujoco.mju_quat2Mat(xmat_d, quat_d)
-        xmat_d = xmat_d.reshape((3, 3))
 
         # joint velocities
-        dq = mujoco_utils.get_joint_qvel(model, data, self.mover_joint_name).reshape((-1, 1))
+        dq = data.qvel[self._qvel_slice].reshape((-1, 1))
 
         # Jacobians
-        jacp = np.zeros((3, model.nv))  # tanslational part of the Jacobian
-        jacr = np.zeros((3, model.nv))  # rotational part of the Jacobian
+        if self._jacp.shape[1] != model.nv:  # another model, without update_cached_mujoco_data()
+            self._cache_model_data(model)
+        jacp, jacr = self._jacp, self._jacr  # tanslational and rotational part of the Jacobian
         mujoco.mj_jacBody(model, data, jacp, jacr, self.mover_body_id)
         jac = np.vstack((jacp, jacr))
         jac = jac[:, self.mover_dofadr : self.mover_dofadr + self.mover_dofnum]
 
         # get Cartesian position and orientation of the mover
-        xpos = data.xpos[self.mover_body_id, :]
+        xpos = data.xpos[self.mover_body_id, :].copy()  # copy so the next line must not modify data.xpos
         xpos[2] -= self.mover_half_height
         xmat = data.xmat[self.mover_body_id, :].reshape(3, 3)
 
@@ -236,8 +272,8 @@ class MoverImpedanceController:
         # position error
         error[:3, 0] = pos_d - xpos
         # orientation error
-        r_mat = R.from_matrix(xmat.T @ xmat_d)
-        rot_vec = r_mat.as_rotvec()
+        rot_vec = np.zeros(3)  # rotation vector of xmat.T @ xmat_d (in the mover frame)
+        mujoco.mju_subQuat(rot_vec, quat_d, data.xquat[self.mover_body_id, :])
         error[-3:, :] = xmat @ rot_vec.reshape((3, 1))  # ee frame orientation -> base frame orientation
 
         # compute controls

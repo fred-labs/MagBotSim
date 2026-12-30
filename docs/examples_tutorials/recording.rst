@@ -308,17 +308,15 @@ given, and is cleared at a reset and when a new model is loaded.
      - the forces [N] and torques [Nm] the impedance controller computed, before ``ctrl_callback()``
    * - ``mover_wrench_applied``
      - (movers, 6)
-     - the forces and torques after ``ctrl_callback()``, as written to ``ctrl``; NaN for masked joints
+     - the forces and torques after ``ctrl_callback()``, as written to ``ctrl``; NaN for masked joints, e.g. the c-rotation
+       of a mover attached to a MagBot, which the MagBot's own actuator turns
    * - ``platform_setpose_requested``
      - (samples, 6)
      - the platform pose (x, y, z [m], Euler angles xyz [rad]) given to the 6D-platform MagBot's inverse kinematics
        ``platformSetPose2MoverSetPose()``, before its limits
    * - ``platform_mover_setpose``
-     - (samples, 2, 7)
-     - the mover poses that inverse kinematics returned (quaternions)
-   * - ``platform_mover_setpose_euler``
      - (samples, 2, 6)
-     - the same, when called with ``use_euler=True``
+     - the mover poses that inverse kinematics returned (Euler angles xyz)
    * - ``gripper_setpose_requested``
      - (samples, 7)
      - the gripper pose (x, y, z [m], Euler angles xyz [rad], finger distance [m]) given to the gripper MagBot's

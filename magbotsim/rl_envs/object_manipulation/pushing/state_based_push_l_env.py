@@ -83,6 +83,11 @@ class StateBasedPushLEnv(StateBasedGlobalPushingEnv):
     :param use_mj_passive_viewer: whether the MuJoCo passive_viewer should be used, defaults to False. If set to False, the Gymnasium
         MuJoCo WindowViewer with custom overlays is used.
     :param use_profile_frame: whether to add the collision-enabled profile frame, defaults to False
+    :param precision_bonus: see :class:`StateBasedGlobalPushingEnv`, defaults to 0.0 (off)
+    :param object_centric_obs: see :class:`StateBasedGlobalPushingEnv`, defaults to False
+    :param require_mover_clearance: see :class:`StateBasedGlobalPushingEnv`, defaults to True
+    :param precision_ramp_start: see :class:`StateBasedGlobalPushingEnv`, defaults to 0.8
+    :param max_reset_attempts: see :class:`StateBasedGlobalPushingEnv`, defaults to 1000
     """
 
     def __init__(
@@ -117,6 +122,11 @@ class StateBasedPushLEnv(StateBasedGlobalPushingEnv):
         object_at_goal_reward: float = 1.0,
         use_mj_passive_viewer: bool = False,
         use_profile_frame: bool = False,
+        precision_bonus: float = 0.0,
+        object_centric_obs: bool = False,
+        require_mover_clearance: bool = True,
+        precision_ramp_start: float = 0.8,
+        max_reset_attempts: int = 1000,
     ) -> None:
         super().__init__(
             num_movers=num_movers,
@@ -151,6 +161,11 @@ class StateBasedPushLEnv(StateBasedGlobalPushingEnv):
             object_at_goal_reward=object_at_goal_reward,
             use_mj_passive_viewer=use_mj_passive_viewer,
             use_profile_frame=use_profile_frame,
+            precision_bonus=precision_bonus,
+            object_centric_obs=object_centric_obs,
+            require_mover_clearance=require_mover_clearance,
+            precision_ramp_start=precision_ramp_start,
+            max_reset_attempts=max_reset_attempts,
         )
 
 
@@ -187,6 +202,11 @@ class StateBasedPushLEnvB0(StateBasedPushLEnv):
         object_at_goal_reward: float = 1,
         use_mj_passive_viewer: bool = False,
         use_profile_frame: bool = False,
+        precision_bonus: float = 0.0,
+        object_centric_obs: bool = False,
+        require_mover_clearance: bool = True,
+        precision_ramp_start: float = 0.8,
+        max_reset_attempts: int = 1000,
     ) -> None:
         super().__init__(
             num_movers=BENCHMARK_PUSHING_NUM_MOVERS[0],
@@ -219,6 +239,11 @@ class StateBasedPushLEnvB0(StateBasedPushLEnv):
             object_at_goal_reward=object_at_goal_reward,
             use_mj_passive_viewer=use_mj_passive_viewer,
             use_profile_frame=use_profile_frame,
+            precision_bonus=precision_bonus,
+            object_centric_obs=object_centric_obs,
+            require_mover_clearance=require_mover_clearance,
+            precision_ramp_start=precision_ramp_start,
+            max_reset_attempts=max_reset_attempts,
         )
 
 
@@ -255,6 +280,11 @@ class StateBasedPushLEnvB1(StateBasedPushLEnv):
         object_at_goal_reward: float = 1,
         use_mj_passive_viewer: bool = False,
         use_profile_frame: bool = False,
+        precision_bonus: float = 0.0,
+        object_centric_obs: bool = False,
+        require_mover_clearance: bool = True,
+        precision_ramp_start: float = 0.8,
+        max_reset_attempts: int = 1000,
     ) -> None:
         super().__init__(
             num_movers=BENCHMARK_PUSHING_NUM_MOVERS[1],
@@ -287,6 +317,11 @@ class StateBasedPushLEnvB1(StateBasedPushLEnv):
             object_at_goal_reward=object_at_goal_reward,
             use_mj_passive_viewer=use_mj_passive_viewer,
             use_profile_frame=use_profile_frame,
+            precision_bonus=precision_bonus,
+            object_centric_obs=object_centric_obs,
+            require_mover_clearance=require_mover_clearance,
+            precision_ramp_start=precision_ramp_start,
+            max_reset_attempts=max_reset_attempts,
         )
 
 
@@ -323,6 +358,11 @@ class StateBasedPushLEnvB2(StateBasedPushLEnv):
         object_at_goal_reward: float = 1,
         use_mj_passive_viewer: bool = False,
         use_profile_frame: bool = False,
+        precision_bonus: float = 0.0,
+        object_centric_obs: bool = False,
+        require_mover_clearance: bool = True,
+        precision_ramp_start: float = 0.8,
+        max_reset_attempts: int = 1000,
     ) -> None:
         super().__init__(
             num_movers=BENCHMARK_PUSHING_NUM_MOVERS[2],
@@ -355,6 +395,11 @@ class StateBasedPushLEnvB2(StateBasedPushLEnv):
             object_at_goal_reward=object_at_goal_reward,
             use_mj_passive_viewer=use_mj_passive_viewer,
             use_profile_frame=use_profile_frame,
+            precision_bonus=precision_bonus,
+            object_centric_obs=object_centric_obs,
+            require_mover_clearance=require_mover_clearance,
+            precision_ramp_start=precision_ramp_start,
+            max_reset_attempts=max_reset_attempts,
         )
 
 
@@ -391,6 +436,11 @@ class StateBasedPushLEnvB3(StateBasedPushLEnv):
         object_at_goal_reward: float = 1,
         use_mj_passive_viewer: bool = False,
         use_profile_frame: bool = False,
+        precision_bonus: float = 0.0,
+        object_centric_obs: bool = False,
+        require_mover_clearance: bool = True,
+        precision_ramp_start: float = 0.8,
+        max_reset_attempts: int = 1000,
     ) -> None:
         super().__init__(
             num_movers=BENCHMARK_PUSHING_NUM_MOVERS[3],
@@ -423,6 +473,11 @@ class StateBasedPushLEnvB3(StateBasedPushLEnv):
             object_at_goal_reward=object_at_goal_reward,
             use_mj_passive_viewer=use_mj_passive_viewer,
             use_profile_frame=use_profile_frame,
+            precision_bonus=precision_bonus,
+            object_centric_obs=object_centric_obs,
+            require_mover_clearance=require_mover_clearance,
+            precision_ramp_start=precision_ramp_start,
+            max_reset_attempts=max_reset_attempts,
         )
 
 
@@ -459,6 +514,11 @@ class StateBasedPushLEnvB4(StateBasedPushLEnv):
         object_at_goal_reward: float = 1,
         use_mj_passive_viewer: bool = False,
         use_profile_frame: bool = False,
+        precision_bonus: float = 0.0,
+        object_centric_obs: bool = False,
+        require_mover_clearance: bool = True,
+        precision_ramp_start: float = 0.8,
+        max_reset_attempts: int = 1000,
     ) -> None:
         super().__init__(
             num_movers=BENCHMARK_PUSHING_NUM_MOVERS[4],
@@ -491,6 +551,11 @@ class StateBasedPushLEnvB4(StateBasedPushLEnv):
             object_at_goal_reward=object_at_goal_reward,
             use_mj_passive_viewer=use_mj_passive_viewer,
             use_profile_frame=use_profile_frame,
+            precision_bonus=precision_bonus,
+            object_centric_obs=object_centric_obs,
+            require_mover_clearance=require_mover_clearance,
+            precision_ramp_start=precision_ramp_start,
+            max_reset_attempts=max_reset_attempts,
         )
 
 
@@ -527,6 +592,11 @@ class StateBasedPushLEnvB5(StateBasedPushLEnv):
         object_at_goal_reward: float = 1,
         use_mj_passive_viewer: bool = False,
         use_profile_frame: bool = False,
+        precision_bonus: float = 0.0,
+        object_centric_obs: bool = False,
+        require_mover_clearance: bool = True,
+        precision_ramp_start: float = 0.8,
+        max_reset_attempts: int = 1000,
     ) -> None:
         super().__init__(
             num_movers=BENCHMARK_PUSHING_NUM_MOVERS[5],
@@ -559,6 +629,11 @@ class StateBasedPushLEnvB5(StateBasedPushLEnv):
             object_at_goal_reward=object_at_goal_reward,
             use_mj_passive_viewer=use_mj_passive_viewer,
             use_profile_frame=use_profile_frame,
+            precision_bonus=precision_bonus,
+            object_centric_obs=object_centric_obs,
+            require_mover_clearance=require_mover_clearance,
+            precision_ramp_start=precision_ramp_start,
+            max_reset_attempts=max_reset_attempts,
         )
 
 
@@ -595,6 +670,11 @@ class StateBasedPushLEnvB6(StateBasedPushLEnv):
         object_at_goal_reward: float = 1,
         use_mj_passive_viewer: bool = False,
         use_profile_frame: bool = False,
+        precision_bonus: float = 0.0,
+        object_centric_obs: bool = False,
+        require_mover_clearance: bool = True,
+        precision_ramp_start: float = 0.8,
+        max_reset_attempts: int = 1000,
     ) -> None:
         super().__init__(
             num_movers=BENCHMARK_PUSHING_NUM_MOVERS[6],
@@ -627,6 +707,11 @@ class StateBasedPushLEnvB6(StateBasedPushLEnv):
             object_at_goal_reward=object_at_goal_reward,
             use_mj_passive_viewer=use_mj_passive_viewer,
             use_profile_frame=use_profile_frame,
+            precision_bonus=precision_bonus,
+            object_centric_obs=object_centric_obs,
+            require_mover_clearance=require_mover_clearance,
+            precision_ramp_start=precision_ramp_start,
+            max_reset_attempts=max_reset_attempts,
         )
 
 
@@ -663,6 +748,11 @@ class StateBasedPushLEnvB7(StateBasedPushLEnv):
         object_at_goal_reward: float = 1,
         use_mj_passive_viewer: bool = False,
         use_profile_frame: bool = False,
+        precision_bonus: float = 0.0,
+        object_centric_obs: bool = False,
+        require_mover_clearance: bool = True,
+        precision_ramp_start: float = 0.8,
+        max_reset_attempts: int = 1000,
     ) -> None:
         super().__init__(
             num_movers=BENCHMARK_PUSHING_NUM_MOVERS[7],
@@ -695,6 +785,11 @@ class StateBasedPushLEnvB7(StateBasedPushLEnv):
             object_at_goal_reward=object_at_goal_reward,
             use_mj_passive_viewer=use_mj_passive_viewer,
             use_profile_frame=use_profile_frame,
+            precision_bonus=precision_bonus,
+            object_centric_obs=object_centric_obs,
+            require_mover_clearance=require_mover_clearance,
+            precision_ramp_start=precision_ramp_start,
+            max_reset_attempts=max_reset_attempts,
         )
 
 
@@ -731,6 +826,11 @@ class StateBasedPushLEnvB8(StateBasedPushLEnv):
         object_at_goal_reward: float = 1,
         use_mj_passive_viewer: bool = False,
         use_profile_frame: bool = False,
+        precision_bonus: float = 0.0,
+        object_centric_obs: bool = False,
+        require_mover_clearance: bool = True,
+        precision_ramp_start: float = 0.8,
+        max_reset_attempts: int = 1000,
     ) -> None:
         super().__init__(
             num_movers=BENCHMARK_PUSHING_NUM_MOVERS[8],
@@ -763,6 +863,11 @@ class StateBasedPushLEnvB8(StateBasedPushLEnv):
             object_at_goal_reward=object_at_goal_reward,
             use_mj_passive_viewer=use_mj_passive_viewer,
             use_profile_frame=use_profile_frame,
+            precision_bonus=precision_bonus,
+            object_centric_obs=object_centric_obs,
+            require_mover_clearance=require_mover_clearance,
+            precision_ramp_start=precision_ramp_start,
+            max_reset_attempts=max_reset_attempts,
         )
 
 
@@ -799,6 +904,11 @@ class StateBasedPushLEnvB9(StateBasedPushLEnv):
         object_at_goal_reward: float = 1,
         use_mj_passive_viewer: bool = False,
         use_profile_frame: bool = False,
+        precision_bonus: float = 0.0,
+        object_centric_obs: bool = False,
+        require_mover_clearance: bool = True,
+        precision_ramp_start: float = 0.8,
+        max_reset_attempts: int = 1000,
     ) -> None:
         super().__init__(
             num_movers=BENCHMARK_PUSHING_NUM_MOVERS[9],
@@ -831,4 +941,9 @@ class StateBasedPushLEnvB9(StateBasedPushLEnv):
             object_at_goal_reward=object_at_goal_reward,
             use_mj_passive_viewer=use_mj_passive_viewer,
             use_profile_frame=use_profile_frame,
+            precision_bonus=precision_bonus,
+            object_centric_obs=object_centric_obs,
+            require_mover_clearance=require_mover_clearance,
+            precision_ramp_start=precision_ramp_start,
+            max_reset_attempts=max_reset_attempts,
         )

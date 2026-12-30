@@ -207,9 +207,12 @@ def test_6d_platform_magbots_record(tmp_path, no_viewer):
     rec_file = Recording(rec.path)
     assert len(rec_file) == 6
     assert np.array_equal(rec_file.command('platform_setpose_requested')[0], setposes)
-    assert rec_file.command('platform_mover_setpose').shape == (6, 2, 2, 7)
+    assert rec_file.command('platform_mover_setpose').shape == (6, 2, 2, 6)
     assert rec_file.command('mover_pose_requested').shape == (6, env.num_movers, 7)
-    assert not np.isnan(rec_file.command('mover_wrench_applied')[0]).any()
+    # the impedance controllers apply x, y, z, a and b; the MagBots turn their attached movers about c with their own actuators
+    wrench = rec_file.command('mover_wrench_applied')[0]
+    assert not np.isnan(wrench[:, :5]).any()
+    assert np.isnan(wrench[:, 5]).all()
     env.close()
 
 
@@ -373,7 +376,9 @@ def test_a_calibration_built_before_the_recording_switches_to_its_model_is_recor
         model_xml_str = env.generate_model_xml_string(
             mover_start_xy_pos=start_xy + 0.05,
             mover_goal_xy_pos=None,
-            custom_xml_strings=env._custom_xml_string_callback(custom_model_xml_strings=env.custom_model_xml_strings_before_cb),
+            custom_xml_strings=env._custom_xml_string_callback(
+                custom_model_xml_strings=env.custom_model_xml_strings_before_cb, mover_start_xy_pos=start_xy + 0.05
+            ),
         )
         env.magbots = gripper
         # the new model is set and calibrated while the environment still holds the previous model's data, by a gripper
@@ -408,7 +413,9 @@ def test_a_model_switched_to_just_before_close_is_recorded_with_its_calibration(
         model_xml_str = env.generate_model_xml_string(
             mover_start_xy_pos=start_xy + 0.05,
             mover_goal_xy_pos=None,
-            custom_xml_strings=env._custom_xml_string_callback(custom_model_xml_strings=env.custom_model_xml_strings_before_cb),
+            custom_xml_strings=env._custom_xml_string_callback(
+                custom_model_xml_strings=env.custom_model_xml_strings_before_cb, mover_start_xy_pos=start_xy + 0.05
+            ),
         )
         env.magbots = gripper
         # a new model and data, calibrated on, and the recording closed before they are evaluated

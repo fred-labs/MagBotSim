@@ -1,8 +1,11 @@
 Changelog
 =========
 
-Pre-Release v1.4.0a5 (2026-11-30)
----------------------------------
+Fork additions (on v1.6.0a7)
+----------------------------
+
+The additions of this fork, on upstream's v1.6.0a7; the fork's version is ``1.6.0a7+fork.1``. Upstream's own releases follow
+unchanged.
 
 General
 ^^^^^^^
@@ -27,20 +30,71 @@ General
 6. Added the model option ``weight_on_movers`` (off by default) to ``SixDPlatformMagBotsAPM4330``,
    ``GripperMagBotsAPM4330`` and their example environments: gravity acts on the mechanism and the mover adapters, the
    MagBot slides vertically, so its movers carry its weight through the couplings, and the mechanism's joint equalities are
-   made stiff so that it keeps its shape under the weight. The example environments take ``mover_stiffness``, the
+   made stiff so that it keeps its shape under the weight. The adapters of all movers that can carry a rail mount weigh,
+   whether they are attached at initialization or at run time. The example environments take ``mover_stiffness``, the
    translational stiffness of their movers' impedance controllers, which ``weight_on_movers=True`` requires.
    See :ref:`model_options`.
 7. Added a payload on a mover (off by default): ``mover_params['payload']`` with its ``mass``, its planar ``offset`` from
    the mover's center and its ``size``. The payload is a gravity-compensated box ``payload_<idx>`` on the mover's top that
    collides with nothing; its mass and offset are part of the model, and so of a recording. See :ref:`model_options`.
+8. The recorded command ``platform_mover_setpose`` holds the movers' poses with Euler angles (xyz), shape
+   (num_samples, 2, 6), as ``SixDPlatformMagBotsAPM4330.platformSetPose2MoverSetPose()`` returns them.
 
 Bug Fixes
 ^^^^^^^^^
 1. MagBotSim imports and runs with NumPy 1.26, which lacks ``np.bool`` as 1.24 and 1.25 do: it is replaced by
    ``np.bool_`` and ``bool``. The dependencies now say ``numpy>=1.26``.
 
-Pre-Release v1.4.0a4 (2026-11-27)
+Pre-Release v1.6.0a7 (2026-12-18)
 ---------------------------------
+
+General
+^^^^^^^
+1. Reuse object coverage across observation, info and reward calculations in ``StateBasedGlobalPushingEnv`` and its
+   derived environments when the object pose, goal and geometry are unchanged.
+2. Added ``LongHorizonGlobalTrajectoryPlanningEnvRelative``, which provides one relative observation block per mover 
+   for a shared actor. See :ref:`lh_global_trajectory_planning_relative_env`.
+
+Bug Fixes
+^^^^^^^^^
+1. Fixed inconsistent pose and velocity feedback in mover impedance control by updating MuJoCo kinematics before each control cycle. 
+   This also improves reproducibility when restoring simulation states.
+2. Fixed joint state access for hinge, slide, ball and free joints by consistently using ``get_joint_addrs_and_ndims()``. 
+   Updated the Panda Box example and tutorials accordingly.
+3. Unified goal hold duration and success timing in global pushing environments using ``early_termination_steps``.
+4. Fixed energy tracking and jerk estimation in ``LongHorizonGlobalTrajectoryPlanningEnv``.
+5. Fixed stale goal positions in observations after goal resampling.
+6. Aligned the table top with the bottom of the tiles and added supports beneath the optional profile frame
+   to keep its top 65 mm above the tile surface across different tile thicknesses.
+7. Fixed incorrect dynamics limiting after physical contacts by using measured velocities and commanded accelerations for 
+   XY motion and C-axis rotation. Retained analytical C-axis braking.
+8. Optimized boundary ray computation by caching static tile geometry and ray directions.
+
+Release v1.5.0 (2026-12-15)
+---------------------------
+
+General
+^^^^^^^
+1. Updated ``StateBasedGlobalPushingEnv`` and its derived environments:
+    - Added ``get_mover_set_acc()`` to retrieve commanded mover accelerations.
+    - Updated observations to include desired accelerations when ``learn_jerk=True``.
+    - Updated dynamics limiting to use commanded velocities and accelerations.
+    - Implemented analytical braking distance calculations for C-axis rotation.
+    - Added ``get_boundary_rays()`` to expose unscaled, unclipped boundary distances in meters while preserving existing object-centric observations.
+2. Updated ``StateBasedStaticObstaclePushingEnv`` and ``LongHorizonGlobalTrajectoryPlanningEnv``:
+    - Use commanded velocities and accelerations for dynamics limiting.
+    - Include desired accelerations in observations when ``learn_jerk=True``.
+    - Added ``get_mover_set_acc()`` to retrieve commanded XY accelerations.
+
+Bug Fixes
+^^^^^^^^^
+1. Fixed bugs in ``StateBasedGlobalPushingEnv`` and its derived environments:
+    - Fixed incorrect C-axis actuator scaling and jerk integration in pushing environments.
+    - Fixed mover instability during C-axis rotation by decoupling yaw from the impedance controller.
+    - Fixed inconsistent object orientation measurements by applying the same yaw noise to both sine and cosine components.
+
+Release v1.4.0 (2026-12-14)
+---------------------------
 
 General
 ^^^^^^^
@@ -50,6 +104,53 @@ General
     - Added H-, E-, and O-shaped objects and equilateral triangular prisms with configurable dimensions and mass.
     - Added random object type selection on reset from a configured list, with explicit reset overrides taking precedence.
     - Fixed pose reward calculations to use the geometry stored with each transition, independently of the current episode’s object type.
+3. Added ``check_mover_rotation()`` and ``full_rotation_possible()`` to ``BasicMagBotEnv`` to check rotation limitations that some
+   MagLev systems may have: a full 360° rotation is only possible within a tolerance ``tol`` around configurable rotation points
+   (``rotation_points``). At all other positions, the yaw may deviate at most ``max_yaw_deviation`` (default: ±10°) from the nearest
+   multiple of 90°. By default, ``get_default_tile_rotation_points()`` provides one possible variant of such a limitation 
+   (Beckhoff XPlanar APS4322-0000-0000 tiles): the center, corners, and edge midpoints of a tile, if the mover fully covers existing tiles 
+   there, i.e. not at the border of the tile layout or next to absent tiles. The rotation points can be specified via the 
+   ``rotation_points`` parameter of ``BasicMagBotEnv``, ``BasicMagBotSingleAgentEnv``, and ``BasicMagBotMultiAgentEnv``.
+4. Improved the stability of 6D-Platform MagBots during platform C-axis rotation.
+5. Unified the coupling between mover rotation and end-effector motion across 6D-Platform and Gripper MagBots. Updated MagBot tutorial accordingly.
+6. Gripper MagBot: Improve integral windup and mover actuator assignment. Add validation for non-finite pose inputs and unequal connection gear ratios.
+7. Improve pushing environments:
+    - Add optional object-centric observations and precision bonuses
+    - Add HER-compatible goal-feature relabeling and a usage tutorial.
+    - Optimize mover control, collision checks, rectangle vertex calculations, and dynamics limiting.
+    - Prevent unintended changes to MuJoCo body positions.
+    - Fix object coverage calculations and reset goal initialization.
+    - Added ``require_mover_clearance`` to pushing environments. By default, sampled object start and goal poses leave conservative room for movers to pass. 
+      Disabling it allows poses closer to outer boundaries and holes while keeping the full object footprint inside the system.
+    - Explicit reset poses supplied through ``options`` override the additional clearance requirement while preserving collision checks, boundary containment, 
+      and the minimum object–goal distance.
+    - Added `mover_boundary_distances`, `object_boundary_distance`, and `object_goal_boundary_distance` to the info dictionary. 
+      Values measure the minimum footprint-to-boundary distance, including holes, and return zero at contact or beyond the boundary.
+    - Add ``precision_ramp_start`` (default: 0.8) and ``max_reset_attempts`` (default: 1000) as constructor arguments across pushing
+      environments and their benchmark variants.
+8. Added forward kinematics (purely geometric, assuming an ideal, rigid mechanism) for the Gripper and 6D-Platform MagBots:
+    - ``GripperMagBotsAPM4330.moverSetPose2GripperSetPose()`` calculates the gripper pose, including finger distance, from mover poses
+      with continuous (unwrapped) mover c-rotations. ``c_turns`` specifies full turns relative to the raw angle from the mover positions.
+      ``finger_angle_to_distance()`` provides an approximate inverse of ``finger_distance_to_angle()`` using the finger calibration.
+    - ``SixDPlatformMagBotsAPM4330.moverSetPose2PlatformSetPose()`` calculates the platform pose from the mover poses.
+      ``moverDist2PlatformZPos()`` calculates platform heights from mover distances and heights. It clips distances to the allowed
+      range and requires both input arrays to have the same shape.
+9. Added flexible mover coupling for Gripper and 6D-Platform MagBots through the shared ``CouplableMagBots`` base class:
+    - Movers can now be attached to or detached from a MagBot's rail mounts during the simulation using ``attach_mover()`` and
+      ``detach_mover()``. Enable this dynamic mode by creating the MagBot without assigning movers. For a fixed assignment (static mode),
+      specify the mover indices when creating the MagBot, as before. Only attached movers control the MagBot's end-effector motion.
+    - Both MagBot constructors now require ``num_movers`` as their second argument.
+    - Mover yaw actuators and welds are now named ``magbot_mover_actuator_c_{idx_mover}`` and
+      ``mover_weld_m{idx_mover}_c{idx_c}_{idx_magbot}``; controller integral terms are stored per mover.
+
+   See :ref:`mover_coupling_api_reference` for coupling modes and yaw conventions.
+10. ``MoverImpedanceController.set_joint_mask()`` optionally sets the controls of disabled DoFs to zero (``data``)
+11. 6D-Platform MagBot: Standardize platform connection order to A=0 and B=1
+12. Added docking stations for MagBot pick-up and put-back (``GripperMagBotAPM4330DockingStation``, ``SixDPlatformMagBotAPM4330DockingStation``),
+    handover between stations and movers via ``DockingHandover``, and optional collision proxies via ``station_proxies``.
+    See :ref:`reconfigurability_api_reference`.
+13. Enable forward and inverse kinematics without creating a ``BasicMagBotEnv`` instance using the existing MagBot classes, with automatic Gripper finger calibration.
+14. Add model-free collision and rotation checks to ``BasicMagBotEnv``
 
 Bug Fixes
 ^^^^^^^^^
