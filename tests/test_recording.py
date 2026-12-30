@@ -216,6 +216,26 @@ def test_6d_platform_magbots_record(tmp_path, no_viewer):
     env.close()
 
 
+def test_a_refused_6d_platform_setpose_is_not_recorded(tmp_path, no_viewer):
+    """A setpose the inverse kinematics refuses leaves the recorded request and its mover setpose a pair."""
+    from magbotsim.envs_without_rl_api.magbots.sixD_platform_example_env import SixDPlatformMagBotExampleEnv
+
+    env = SixDPlatformMagBotExampleEnv(render_mode=None)
+    setposes = np.array([[0.56, 0.36, 0.24, 0, 0, 0], [1.32, 0.36, 0.2661825, 0, 0, np.deg2rad(-45)]])
+    refused = setposes.copy()
+    refused[0, 0] = np.inf
+    with Recorder(env, tmp_path / 'refused.npz') as rec:
+        mover_setposes = env.magbots.platformSetPose2MoverSetPose(setposes, 0.001)
+        with pytest.raises(ValueError, match='finite'):
+            env.magbots.platformSetPose2MoverSetPose(refused, 0.001)
+        with pytest.raises(ValueError, match='Mover heights'):
+            env.magbots.platformSetPose2MoverSetPose(setposes + 0.01, np.zeros(3))
+    rec_file = Recording(rec.path)
+    assert np.array_equal(rec_file.command('platform_setpose_requested')[-1], setposes)
+    assert np.array_equal(rec_file.command('platform_mover_setpose')[-1], mover_setposes)
+    env.close()
+
+
 def test_gripper_magbots_record(tmp_path, no_viewer):
     from magbotsim import GripperMagBotsAPM4330Params
     from magbotsim.envs_without_rl_api.magbots.gripper_example_env import GripperMagBotExampleEnv

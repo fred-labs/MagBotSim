@@ -79,10 +79,10 @@ Its output:
 
 .. code-block:: text
 
-    Recording('run.npz', magbotsim.rl_envs.trajectory_planning.long_horizon_global_trajectory_planning_env:LongHorizonGlobalTrajectoryPlanningEnv, 909 snapshots, 5 episodes)
+    Recording('run.npz', magbotsim.rl_envs.trajectory_planning.long_horizon_global_trajectory_planning_env:LongHorizonGlobalTrajectoryPlanningEnv, 929 snapshots, 6 episodes)
     ['action_applied', 'action_requested', 'mover_pose_requested', 'mover_wrench_applied', 'mover_wrench_requested']
-    closest approach of movers 0 and 1: 0.2435 m at t=0.216 s (episode 3)
-    mover heights there: [0.01249 0.01249 0.01249] m
+    closest approach of movers 0 and 1: 0.3361 m at t=0.000 s (episode 2)
+    mover heights there: [0.009 0.009 0.009] m
     contacts: 0
 
 A recording of a gripper MagBot holds the finger calibration of each model, so the finger angle the inverse kinematics
@@ -113,6 +113,9 @@ What a Recording Does Not Hold
 * The actions of multi-agent environments, whose ``step()`` is the environment's own; their states and collisions are
   recorded.
 * Commands of controllers and MagBots that the environment does not hold as attributes.
+* Changes to a model during the run: each model is stored as it is when first seen. ``DockingHandover`` writes the pose of a
+  station weld into the model when it parks a rail mount, so a snapshot restored after a rail mount was parked during the
+  recording has the weld's earlier pose, and the forces and motion computed from it differ from those of the run.
 * Runs with the RK4 integrator, which evaluates the dynamics four times per step; a recorder refuses them.
 
 A recorder needs MuJoCo's control callback, which is global to the process; it refuses to start when another callback is
