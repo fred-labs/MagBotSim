@@ -49,7 +49,8 @@ more than 10 m/s.
 In a docking station, the station's welds carry the weight and give way under it: a parked gripper settles with its rail
 mounts up to about 2 mm from their nominal positions, farther than the default ``switch_tol`` (1 mm) of
 ``DockingHandover``, which then picks up only some of the rail mounts, without an error. Give the handover of a gripper
-with ``weight_on_movers=True`` a larger one, e.g. ``switch_tol=0.003``. The 6D platform settles within the default.
+with ``weight_on_movers=True`` a larger one, e.g. ``switch_tol=0.003``. At a cycle time of 1 ms, the 6D platform settles
+within the default.
 
 A Payload on a Mover
 --------------------

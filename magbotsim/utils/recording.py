@@ -531,18 +531,25 @@ class Recorder:
             return
         self._replaced_step = vars(env).get('step')
         step = env.step
+        signature = inspect.signature(step)
+        # the action is step()'s first parameter, whatever its name
+        action_param = next(iter(signature.parameters), None)
+
+        def given_action(args: tuple, kwargs: dict[str, Any]) -> np.ndarray | None:
+            try:
+                action = signature.bind(*args, **kwargs).arguments.get(action_param)
+                if action_param is not None and signature.parameters[action_param].kind is inspect.Parameter.VAR_POSITIONAL:
+                    action = args[0] if args else None
+                return None if action is None else np.array(action, dtype=np.float64)
+            except (TypeError, ValueError):
+                return None  # no array of numbers, or a call step() itself refuses
 
         @functools.wraps(step)
         def recorded_step(*args: Any, **kwargs: Any) -> Any:
-            given = args or tuple(kwargs.values())
-            if env._recorder is self and given:
-                try:
-                    action = np.array(given[0], dtype=np.float64)
-                except (TypeError, ValueError):
-                    pass  # no array of numbers: base_action() records what the base class gets
-                else:
-                    self.command('action_requested', action)
-                    self._action_recorded = True
+            action = given_action(args, kwargs) if env._recorder is self else None
+            if action is not None:  # otherwise base_action() records what the base class gets
+                self.command('action_requested', action)
+                self._action_recorded = True
             try:
                 result = step(*args, **kwargs)
             finally:
