@@ -385,5 +385,5 @@ Events
      - a ``DockingMonitor`` held by the environment as an attribute reports a docking: a pick-up or put-back, or a docking in
        which nothing switched. The keys are the fields of ``Docking``: ``handover``, ``switched``, ``time``, ``idx_mover``,
        ``idx_magbot``, ``idx_c``, ``idx_station``, ``offset``, ``yaw_error``, ``rail_mount_offset``, ``rail_mount_yaw_error``,
-       ``approach_offset``, ``approach_yaw_error``, ``speed``, ``contact_speed`` (see :ref:`reconfigurability_api_reference`). A handover's snapshot is the first in which
-       its welds are switched
+       ``approach_offset``, ``approach_yaw_error``, ``speed``, ``contact_speed``
+       (see :ref:`reconfigurability_api_reference`). A handover's snapshot is the first in which its welds are switched

@@ -122,18 +122,17 @@ class DockingMonitor:
         self._mover_qposadr = model.jnt_qposadr[model.body_jntadr[mover_body_ids]]
         self.dockings = []
         n_movers, n_magbots, n_c = h.magbots.num_movers, h.num_magbots, h.num_connections
-        # the connection (idx_magbot, idx_c) a mover is near, or None, and while near: its values where it stands (set distance,
-        # values), held once its set position is commanded away
+        # the connection (idx_magbot, idx_c) a mover is near, or None, and while near: its values where it stands, held
+        # once its set position is commanded away
         self._near: list[tuple[int, int] | None] = [None] * n_movers
         self._entered = np.zeros(n_movers, dtype=bool)
-        self._closest: list[tuple[float, dict] | None] = [None] * n_movers
+        self._closest: list[tuple[int, int, int, dict, str] | None] = [None] * n_movers
         self._held = np.zeros(n_movers, dtype=bool)
         self._last_set_xy = np.zeros((n_movers, 2))
         self._in_contact = np.zeros(n_movers, dtype=bool)
         self._contact_speed = np.full(n_movers, np.nan)
         self._parked = h.connection_station_indices.copy()
         self._carried = h.magbots.connection_mover_indices.copy()
-        self._last_values: dict[tuple[int, int, int], dict] = {}
         assert self._parked.shape == (n_magbots, n_c)
         self._ready = True
         self._observe(data, first=True)
@@ -231,7 +230,7 @@ class DockingMonitor:
                     continue
                 # the approach: where the mover stood when it was first commanded away (the values held for this place), or now
                 closest = self._closest[idx_mover]
-                approach = closest[1][3] if closest is not None and closest[1][:3] == (idx_magbot, idx_c, idx_station) else values
+                approach = closest[3] if closest is not None and closest[:3] == (idx_magbot, idx_c, idx_station) else values
                 self._report(data, kind, True, idx_mover, idx_magbot, idx_c, idx_station, values, approach)
                 # the mover is inside the place it is at now, without having entered it
                 self._near[idx_mover] = (int(idx_magbot), int(idx_c))
@@ -278,7 +277,7 @@ class DockingMonitor:
             if self._near[idx_mover] is not None and (not near or key != self._near[idx_mover]):
                 # left the place without a handover
                 if self._entered[idx_mover] and self._closest[idx_mover] is not None:
-                    idx_magbot_l, idx_c_l, idx_station_l, values, kind_l = self._closest[idx_mover][1]
+                    idx_magbot_l, idx_c_l, idx_station_l, values, kind_l = self._closest[idx_mover]
                     self._report(data, kind_l, False, idx_mover, idx_magbot_l, idx_c_l, idx_station_l, values, values)
                 self._near[idx_mover] = None
                 self._entered[idx_mover] = False
@@ -309,7 +308,7 @@ class DockingMonitor:
                 self._held[idx_mover] = not inward
             if not self._held[idx_mover]:
                 values = self._values(data, idx_mover, idx_magbot, idx_c, idx_station, carried=is_carried)
-                self._closest[idx_mover] = (set_dist, (idx_magbot, idx_c, idx_station, values, 'put_back' if is_carried else 'pick_up'))
+                self._closest[idx_mover] = (idx_magbot, idx_c, idx_station, values, 'put_back' if is_carried else 'pick_up')
             in_contact = real_dist < self.contact_radius
             if in_contact and not self._in_contact[idx_mover] and not first:
                 dof = self._mover_dofadr[idx_mover]
