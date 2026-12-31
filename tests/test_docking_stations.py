@@ -17,6 +17,7 @@ from magbotsim import (
     SixDPlatformMagBotsAPM4330,
     DockingCollisionProxiesAPM4330,
     DockingHandover,
+    DockingMonitor,
 )
 from magbotsim.magbots.mover_coupling import NO_INDEX, wrap_angle
 
@@ -618,6 +619,34 @@ def test_update_no_put_back_off_nominal(scene) -> None:
     mujoco.mj_forward(model, data)
     _leave(handover, model, data, mover_xy + offset, 0, entry_axis)
     assert handover.magbots.connection_mover_indices[0, 0] == 0
+
+
+def test_monitor_reports_offsets_in_the_station_frame(scene) -> None:
+    """At a rotated station, the monitor reports the offset and yaw error of a mover at every connection of both MagBots along the
+    station's axes, and a put-back in place without them.
+    """
+    handover, model, data = scene
+    entry_axis, take_out_axis = _axes(handover)
+    monitor = DockingMonitor(handover)
+    offset, yaw_error = np.array([0.0005, -0.0002]), np.deg2rad(1.5)
+    for idx_c in range(handover.num_connections):
+        mover_xy = _dock(handover, model, data, idx_mover=1, idx_c=idx_c)[1]
+        yaw = handover.magbots.get_docking_mover_yaw(data=data, idx_mover=1, idx_magbot=0, idx_c=idx_c)
+        _set_mover_pose(model, data, 1, mover_xy + offset[0] * take_out_axis + offset[1] * entry_axis, yaw + yaw_error)
+        monitor.reset(model, data)
+        handover.pick_up(data=data, idx_mover=1, idx_magbot=0, idx_c=idx_c)
+        monitor.update(model, data)
+        handover.put_back(model=model, data=data, idx_magbot=0, idx_c=idx_c, idx_station=0)
+        monitor.update(model, data)
+        pick_up, put_back = monitor.dockings
+        assert (pick_up.handover, put_back.handover) == ('pick_up', 'put_back')
+        for docking in (pick_up, put_back):
+            assert (docking.switched, docking.idx_mover, docking.idx_c, docking.idx_station) == (True, 1, idx_c, 0)
+            assert docking.approach_yaw_error == pytest.approx(yaw_error, abs=1e-5)
+            assert np.allclose(docking.rail_mount_offset, 0.0, atol=1e-5)
+        assert np.allclose(pick_up.offset, offset, atol=1e-6) and np.allclose(pick_up.approach_offset, offset, atol=1e-6)
+        assert pick_up.yaw_error == pytest.approx(yaw_error, abs=1e-5)
+        assert np.allclose(put_back.offset, 0.0, atol=1e-6)
 
 
 def test_reset_handover_detection(scene) -> None:
