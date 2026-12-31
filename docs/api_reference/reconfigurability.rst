@@ -63,11 +63,13 @@ own:
 * ``rail_mount_offset`` and ``rail_mount_yaw_error``: how far the rail mount stood from its nominal place, i.e. where a MagBot was
   parked off its place;
 * ``approach_offset`` and ``approach_yaw_error``: how far from the nominal place the mover (at a put-back: the rail mount it carries)
-  stood when it was first commanded away, i.e. how far off it was driven, whatever the parked rail mount's offset;
+  last stood docked before it left, i.e. how far off it was driven, whatever the parked rail mount's offset. The values are taken
+  while the set position steps into the station or stands still, and held while it steps out or sideways, so a correction on the
+  way in, an overshoot driven back or a short carry ends with where the mover docked;
 * ``speed``: the mover's speed at the handover, and ``contact_speed``: its speed when it came within ``contact_radius`` of the
   place;
-* ``switched=False``: the mover's set position came within ``approach_radius`` of the place and was commanded away without a
-  handover, e.g. because the parked rail mount stood farther than ``switch_tol`` from it.
+* ``switched=False``: the mover's set position came within ``approach_radius`` of the place and left it without a handover,
+  e.g. because the parked rail mount stood farther than ``switch_tol`` from it; its values are those where it last stood docked.
 
 ``SixDPlatformMagBotDockingExampleEnv`` (``magbotsim.envs_without_rl_api.magbots.sixD_platform_docking_example_env``) parks a
 6D-Platform MagBot in a station, and its two movers dock, pick it up and put it back by their set poses alone. Its

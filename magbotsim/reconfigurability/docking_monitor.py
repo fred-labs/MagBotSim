@@ -26,19 +26,19 @@ class Docking:
     :param idx_c: the index of the connection
     :param idx_station: the index of the station
     :param offset: pick-up: the mover's position minus the rail mount's, i.e. how far the weld snaps the rail mount to the mover;
-        put-back: the rail mount's position minus its nominal place in the station; not switched: the same where the mover stood when
-        it was first commanded away from the place (see ``DockingMonitor``) [m]
+        put-back: the rail mount's position minus its nominal place in the station; not switched: the same where the mover last stood
+        docked (see ``DockingMonitor``) [m]
     :param yaw_error: pick-up: the mover's yaw minus its docking yaw at the rail mount; put-back: the mover's yaw minus the yaw of a
-        mover docked at the nominal place; not switched: the same where the mover stood when it was first commanded away [rad]
+        mover docked at the nominal place; not switched: the same where the mover last stood docked [rad]
     :param rail_mount_offset: the rail mount's position minus its nominal place in the station (pick-up: where the parked rail mount
         stood when it was taken) [m]
     :param rail_mount_yaw_error: the docking yaw at the rail mount minus the yaw of a mover docked at the nominal place [rad]
-    :param approach_offset: where the mover stood when it was first commanded away from the place (see ``DockingMonitor``), minus the
+    :param approach_offset: where the mover last stood docked before it left the place (see ``DockingMonitor``), minus the
         nominal place: the mover's position (pick-up) or the rail mount's it carries (put-back), i.e. how far off the place it was
         driven, whatever the parked rail mount's offset; the values at the handover if it started there [m]
-    :param approach_yaw_error: the mover's yaw minus the yaw of a mover docked at the nominal place, where it stood when it was first
-        commanded away [rad]
-    :param speed: the mover's speed in the plane at the handover (not switched: when it was first commanded away) [m/s]
+    :param approach_yaw_error: the mover's yaw minus the yaw of a mover docked at the nominal place, where it last stood docked
+        [rad]
+    :param speed: the mover's speed in the plane at the handover (not switched: where it last stood docked) [m/s]
     :param contact_speed: the mover's speed in the plane in the cycle in which it came within ``contact_radius`` of the rail mount
         (pick-up) or the rail mount it carries came within ``contact_radius`` of its nominal place (put-back), the last time before the
         handover (not switched: before the set position left ``approach_radius``); NaN if it did not come within ``contact_radius``
@@ -89,10 +89,15 @@ class DockingMonitor:
     ``approach_radius`` of a parked rail mount, or that of a carrying mover enters ``approach_radius`` of the nominal place of its rail
     mount in a station, and leaves it again without a handover. The set position is the last one ``DockingHandover.update()`` got
     (otherwise the mover's position), so a mover held back by a contact still leaves when it is commanded away. A mover that starts
-    inside, e.g. docked at the start or after a handover, has not entered. Its values are those where the mover stood when it was first
-    commanded away: a step of its set position out of the station along the entry axis or along the take-out axis (free mover), or
-    along the entry axis or out along the take-out axis (carrying mover); a step into the station, also past the place, is still
-    docking.
+    inside, e.g. docked at the start or after a handover, has not entered.
+
+    The values of a docking that did not switch, and the approach values of a handover, are those where the mover last stood docked
+    before it left: they are taken in each cycle in which its set position steps into the station (along the entry axis for a free
+    mover, in along the take-out axis for a carrying one), also past the place, or stands still, and held while it steps any other way.
+    A correction on the way in, an overshoot driven back onto the place or a short carry inside ``approach_radius`` thus ends with
+    where the mover came to rest or last moved in, and a free mover that takes a parked rail mount on its way out along the take-out
+    axis reports the place it was driven to, not the rail mount's offset. A mover that stops outside the place and leaves from there
+    reports where it stopped.
 
     :param handover: the handover to monitor (its cached IDs must be up to date before ``reset()``)
     :param approach_radius: the distance within which a mover counts as docking [m], defaults to 0.01
@@ -123,7 +128,7 @@ class DockingMonitor:
         self.dockings = []
         n_movers, n_magbots, n_c = h.magbots.num_movers, h.num_magbots, h.num_connections
         # the connection (idx_magbot, idx_c) a mover is near, or None, and while near: its values where it stands, held
-        # once its set position is commanded away
+        # while its set position steps out of the station
         self._near: list[tuple[int, int] | None] = [None] * n_movers
         self._entered = np.zeros(n_movers, dtype=bool)
         self._closest: list[tuple[int, int, int, dict, str] | None] = [None] * n_movers
@@ -228,7 +233,7 @@ class DockingMonitor:
                     values = self._values(data, idx_mover, idx_magbot, idx_c, idx_station, carried=True)
                 else:
                     continue
-                # the approach: where the mover stood when it was first commanded away (the values held for this place), or now
+                # the approach: where the mover last stood docked (the values taken for this place), or now
                 closest = self._closest[idx_mover]
                 approach = closest[3] if closest is not None and closest[:3] == (idx_magbot, idx_c, idx_station) else values
                 self._report(data, kind, True, idx_mover, idx_magbot, idx_c, idx_station, values, approach)
@@ -294,11 +299,15 @@ class DockingMonitor:
                 self._entered[idx_mover] = not first
                 self._closest[idx_mover] = None
                 self._held[idx_mover] = False
-            # the values where the mover stands, until its set position is first commanded away: a step out of the station along the
-            # entry axis or along the take-out axis (free mover), or along the entry axis or out along the take-out axis (carried);
-            # a step into the station, also past the place, is still docking (DockingHandover ignores steps below 1e-6 m)
+            # the values where the mover last stood docked: taken while its set position steps into the station or stands still
+            # (a step below 1e-6 m, which DockingHandover ignores too), held while it steps any other way, i.e. out of the station
+            # along the entry axis, sideways, or (free mover) along the take-out axis, and taken again once it steps in or comes to
+            # rest; so a correction on the way in, an overshoot driven back or a short carry ends with where the mover docked, and a
+            # parked rail mount taken on the way out does not show in the approach
             step = set_xy - self._last_set_xy[idx_mover]
-            if self._closest[idx_mover] is not None and not self._held[idx_mover] and np.linalg.norm(step) >= 1e-6:
+            if self._closest[idx_mover] is None or np.linalg.norm(step) < 1e-6:
+                self._held[idx_mover] = False
+            else:
                 station = h.stations[idx_station]
                 step_station = station.rotation_matrix_xy().T @ step
                 if is_carried:

@@ -43,9 +43,9 @@ General
    and their separate command ``platform_mover_setpose_euler``.
 
 9. Added ``DockingMonitor``, which reports each docking of a ``DockingHandover`` as a ``Docking``: at a pick-up or put-back,
-   how far the mover was off the rail mount (the weld's snap), how far the parked rail mount and the mover's approach were each
-   off the station's nominal place, the yaw errors, the mover's speed and its speed at contact, and a docking in which the
-   mover was commanded away without a handover. ``DockingHandover`` itself is unchanged.
+   how far the mover was off the rail mount (the weld's snap), how far the parked rail mount and the place where the mover last
+   stood docked were each off the station's nominal place, the yaw errors, the mover's speed and its speed at contact, and a
+   docking in which the mover left without a handover. ``DockingHandover`` itself is unchanged.
    See :ref:`reconfigurability_api_reference`.
 10. Added ``SixDPlatformMagBotDockingExampleEnv``, an example environment in which two movers dock with a 6D-Platform MagBot
     parked in a station, pick it up and put it back by their set poses; ``parked_offset`` parks the MagBot off its place.

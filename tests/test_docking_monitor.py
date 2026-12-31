@@ -2,6 +2,8 @@
 # Copyright (c) 2026 Bielefeld University                #
 ##########################################################
 
+import itertools
+
 import mujoco
 import numpy as np
 import pytest
@@ -236,4 +238,91 @@ def test_a_reload_while_the_magbot_is_carried_parks_it_again():
     dock(env)
     move(env, docked, out, 0.5)
     assert len(by_handover(env.docking_monitor.dockings, 'pick_up')) == 2
+    env.close()
+
+
+def entry_dir(env) -> np.ndarray:
+    """Per mover, the unit vector in the plane from its docked place out of the station along the entry axis."""
+    d = env.undocked_mover_setposes()[:, :2] - env.docked_mover_setposes()[:, :2]
+    return d / np.linalg.norm(d, axis=1, keepdims=True)
+
+
+def drive(env, waypoints: list[np.ndarray], duration: float = 0.3) -> None:
+    """Command the movers through ``waypoints`` (mover set poses), ``duration`` per leg."""
+    for a, b in itertools.pairwise(waypoints):
+        move(env, a, b, duration)
+
+
+def sideways_then_docked(env, before: float = 0.006, dx: float = 0.0015) -> list[np.ndarray]:
+    """From outside, to ``before`` ahead of the place ``dx`` off along the take-out axis, sideways onto the line, then onto the place."""
+    docked, undocked = env.docked_mover_setposes(), env.undocked_mover_setposes()
+    ahead = docked.copy()
+    ahead[:, :2] += before * entry_dir(env)
+    off = ahead.copy()
+    off[:, 0] += dx
+    start = undocked.copy()
+    start[:, 0] += dx
+    return [start, start, off, ahead, docked, docked]
+
+
+def test_a_correction_before_the_place_is_not_the_approach():
+    """Movers corrected 1.5 mm sideways 6 mm ahead of the place, then docked on it, report an approach on the place."""
+    env = make_env()
+    docked = env.docked_mover_setposes()
+    out = docked.copy()
+    out[:, 0] += TAKE_OUT
+    drive(env, [*sideways_then_docked(env), out])
+    pick_ups = by_handover(env.docking_monitor.dockings, 'pick_up')
+    assert len(pick_ups) == 2
+    for d in pick_ups:
+        assert np.linalg.norm(d.approach_offset) < 1e-4
+    env.close()
+
+
+def test_an_overshoot_driven_back_onto_the_place_is_not_the_approach():
+    """Movers driven 1.5 mm past the place into the station and back onto it report an approach on the place."""
+    env = make_env()
+    docked, undocked = env.docked_mover_setposes(), env.undocked_mover_setposes()
+    past = docked.copy()
+    past[:, :2] -= 0.0015 * entry_dir(env)
+    out = docked.copy()
+    out[:, 0] += TAKE_OUT
+    drive(env, [undocked, undocked], 0.05)
+    move(env, undocked, past, 1.0)
+    drive(env, [past, docked, docked, out])
+    pick_ups = by_handover(env.docking_monitor.dockings, 'pick_up')
+    assert len(pick_ups) == 2
+    for d in pick_ups:
+        assert np.linalg.norm(d.approach_offset) < 1e-4
+    env.close()
+
+
+def test_a_short_carry_put_back_off_the_place_reports_where_it_was_put():
+    """Movers that carry the MagBot 6 mm out, inside approach_radius, and put it back 0.8 mm off report that put-back offset."""
+    env = make_env()
+    docked, _ = dock(env)
+    out, back = docked.copy(), docked.copy()
+    out[:, 0] += 0.006
+    back[:, 0] += 0.0008
+    undocked = back.copy()
+    undocked[:, :2] += env.undocked_mover_setposes()[:, :2] - docked[:, :2]
+    drive(env, [docked, out, back, back, undocked])
+    put_backs = by_handover(env.docking_monitor.dockings, 'put_back')
+    assert len(put_backs) == 2
+    for d in put_backs:
+        assert d.approach_offset[0] == pytest.approx(0.0008, abs=5e-5) and abs(d.approach_offset[1]) < 5e-5
+    env.close()
+
+
+def test_a_docking_without_a_handover_reports_where_the_mover_docked():
+    """Movers corrected sideways ahead of a MagBot parked 1.5 mm off along the entry axis, docked on the nominal place and commanded
+    away without a handover, report the parked offset, not where they were corrected.
+    """
+    env = make_env(parked_offset=np.array([0.0, 0.0015, 0.0]))
+    drive(env, [*sideways_then_docked(env), env.undocked_mover_setposes()])
+    dockings = env.docking_monitor.dockings
+    assert len(dockings) == 2 and not any(d.switched for d in dockings)
+    for d in dockings:
+        assert abs(d.offset[0]) < 1e-4 and abs(d.offset[1]) == pytest.approx(0.0015, abs=1e-4)
+        assert np.linalg.norm(d.approach_offset) < 1e-4
     env.close()
