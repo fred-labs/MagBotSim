@@ -70,6 +70,8 @@ own:
   place;
 * ``switched=False``: the mover's set position came within ``approach_radius`` of the place and left it without a handover,
   e.g. because the parked rail mount stood farther than ``switch_tol`` from it; its values are those where it last stood docked.
+  A mover that starts within ``approach_radius`` or has just switched a rail mount there is reported only once its set position has
+  left ``approach_radius`` and come back, so a put-back that fails after a shorter carry is not reported.
 
 ``SixDPlatformMagBotDockingExampleEnv`` (``magbotsim.envs_without_rl_api.magbots.sixD_platform_docking_example_env``) parks a
 6D-Platform MagBot in a station, and its two movers dock, pick it up and put it back by their set poses alone. Its

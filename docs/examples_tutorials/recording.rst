@@ -247,7 +247,7 @@ The arrays of a model are written in this order; the gripper's calibration follo
        ``mocap_pos``, ``mocap_quat``, ``userdata``, plugin state, plastic state. ``eq_active`` says which welds hold, e.g.
        whether a rail mount is parked in a station or carried by a mover.
    * - ``part_p_eq_data``
-     - (n, neq, 11), float64
+     - (n, ``neq``, 11), float64
      - only in a part in which the model's equality parameters (``eq_data``) differed from the stored model's in at least one
        snapshot: those parameters, NaN in the snapshots in which they did not differ. ``DockingHandover`` writes the relative
        pose of a station weld into ``eq_data`` when it parks a rail mount; the model is stored before. A run whose equality

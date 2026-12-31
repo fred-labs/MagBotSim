@@ -97,7 +97,9 @@ translational
 unicode
 unwrapped
 unclipped
+dockings
 undock
+undocked
 undocking
 uint
 unscaled

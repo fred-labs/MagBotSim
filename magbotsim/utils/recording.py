@@ -896,7 +896,7 @@ class Recording:
         when it parks a rail mount, otherwise the stored model's.
 
         :param index: the snapshot index
-        :return: a numpy array of shape (neq, mjNEQDATA)
+        :return: a numpy array of shape (``model.neq``, ``mujoco.mjNEQDATA``)
         """
         k = int(self.model_index[index])
         self.model(k)
