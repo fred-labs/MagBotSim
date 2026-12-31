@@ -129,7 +129,7 @@ def test_a_parked_offset_is_reported_with_the_pick_up():
 
 def test_a_docking_without_a_handover_is_reported():
     """A MagBot parked 1.5 mm off along the entry axis, beyond switch_tol, is not picked up by movers docking at the nominal place:
-    each mover reports a docking that did not switch, with the offset at its closest approach, when it is commanded away.
+    each mover reports a docking that did not switch, with the offset where it last stood docked, when it is commanded away.
     """
     env = make_env(parked_offset=np.array([0.0, 0.0015, 0.0]))
     docked, _ = dock(env)
@@ -294,6 +294,29 @@ def test_an_overshoot_driven_back_onto_the_place_is_not_the_approach():
     assert len(pick_ups) == 2
     for d in pick_ups:
         assert np.linalg.norm(d.approach_offset) < 1e-4
+    env.close()
+
+
+def test_movers_that_leave_without_a_stop_report_where_they_were_driven():
+    """Movers driven in at constant speed 0.8 mm off along the take-out axis and taking the MagBot out at once, without standing still at
+    the place, report the approach at the end of the way in, not where they came within approach_radius.
+    """
+    env = make_env()
+    docked = env.docked_mover_setposes()
+    docked[:, 0] += 0.0008
+    undocked = docked.copy()
+    undocked[:, :2] += env.UNDOCKED_DIST * entry_dir(env)
+    out = docked.copy()
+    out[:, 0] += TAKE_OUT
+    move(env, undocked, undocked, 0.05)
+    move(env, undocked, docked, 3.0, smooth=False)
+    move(env, docked, out, 0.5, smooth=False)
+    pick_ups = by_handover(env.docking_monitor.dockings, 'pick_up')
+    assert len(pick_ups) == 2
+    for d in pick_ups:
+        assert d.approach_offset[0] == pytest.approx(0.0008, abs=5e-5)
+        # the movers trail their set positions, by less than the contact radius at this speed
+        assert abs(d.approach_offset[1]) < env.docking_monitor.contact_radius
     env.close()
 
 
