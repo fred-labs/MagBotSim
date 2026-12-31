@@ -778,8 +778,6 @@ class SixDPlatformMagBotsAPM4330(CouplableMagBots):
             raise ValueError('[6D Platform MagBot]: Mover heights must be scalar or have shape (num_samples,).')
         if not np.all(np.isfinite(platform_pose_d)) or not np.all(np.isfinite(mover_z_d)):
             raise ValueError('[6D Platform MagBot]: Platform poses and mover heights must be finite.')
-        if self._recorder is not None:
-            self._recorder.command('platform_setpose_requested', platform_pose_d)
         mover_z_d = np.broadcast_to(mover_z_d, (num_samples,))
 
         mover_pose_euler_d = np.zeros((num_samples, 2, 6))
@@ -803,6 +801,7 @@ class SixDPlatformMagBotsAPM4330(CouplableMagBots):
         mover_pose_euler_d[:, 1, 1] = platform_pose_d[:, 1] + (mover_dist_d / 2) * np.sin(platform_pose_d[:, 5])
 
         if self._recorder is not None:
+            self._recorder.command('platform_setpose_requested', platform_pose_d)
             self._recorder.command('platform_mover_setpose', mover_pose_euler_d)
         return mover_pose_euler_d
 

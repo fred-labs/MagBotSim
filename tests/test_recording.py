@@ -231,6 +231,10 @@ def test_a_refused_6d_platform_setpose_is_not_recorded(tmp_path, no_viewer):
             env.magbots.platformSetPose2MoverSetPose(refused, 0.001)
         with pytest.raises(ValueError, match='Mover heights'):
             env.magbots.platformSetPose2MoverSetPose(setposes + 0.01, np.zeros(3))
+        unreachable = setposes.copy()
+        unreachable[0, 2] = 5.0
+        with pytest.raises(ValueError, match='linkage range'):
+            env.magbots.platformSetPose2MoverSetPose(unreachable, 0.001)
     rec_file = Recording(rec.path)
     assert np.array_equal(rec_file.command('platform_setpose_requested')[-1], setposes)
     assert np.array_equal(rec_file.command('platform_mover_setpose')[-1], mover_setposes)
