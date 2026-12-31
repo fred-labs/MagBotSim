@@ -300,12 +300,14 @@ class DockingMonitor:
                 self._closest[idx_mover] = None
                 self._held[idx_mover] = False
             # the values where the mover last stood docked: taken while its set position steps into the station or stands still
-            # (a step below 1e-6 m, which DockingHandover ignores too), held while it steps any other way, i.e. out of the station
+            # (no step but numerical noise, so that a mover commanded away slowly does not count as standing still; a mover's own
+            # position, used without set positions, settles with small steps), held while it steps any other way, i.e. out of the station
             # along the entry axis, sideways, or (free mover) along the take-out axis, and taken again once it steps in or comes to
             # rest; so a correction on the way in, an overshoot driven back or a short carry ends with where the mover docked, and a
             # parked rail mount taken on the way out does not show in the approach
             step = set_xy - self._last_set_xy[idx_mover]
-            if self._closest[idx_mover] is None or np.linalg.norm(step) < 1e-6:
+            still_tol = 1e-6 if h.last_mover_pos_d is None else 1e-9  # [m]
+            if self._closest[idx_mover] is None or np.linalg.norm(step) < still_tol:
                 self._held[idx_mover] = False
             else:
                 station = h.stations[idx_station]

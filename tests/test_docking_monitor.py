@@ -349,3 +349,22 @@ def test_a_docking_without_a_handover_reports_where_the_mover_docked():
         assert abs(d.offset[0]) < 1e-4 and abs(d.offset[1]) == pytest.approx(0.0015, abs=1e-4)
         assert np.linalg.norm(d.approach_offset) < 1e-4
     env.close()
+
+
+def test_a_mover_commanded_away_slowly_does_not_stand_still():
+    """Movers docked on the nominal place of a MagBot parked 1.5 mm off along the entry axis and commanded away by less than 1e-6 m per
+    cycle, which ``DockingHandover`` ignores, report where they docked, not where they left approach_radius.
+    """
+    env = make_env(parked_offset=np.array([0.0, 0.0015, 0.0]))
+    monitor = env.docking_monitor
+    monitor.approach_radius = 0.003  # a shorter way out than the default
+    docked, _ = dock(env)
+    away = docked.copy()
+    away[:, :2] += 0.005 * entry_dir(env)
+    speed = 0.9e-6 / env.cycle_time
+    move(env, docked, away, 0.005 / speed, smooth=False)
+    assert len(monitor.dockings) == 2 and not any(d.switched for d in monitor.dockings)
+    for d in monitor.dockings:
+        assert abs(d.offset[1]) == pytest.approx(0.0015, abs=1e-4)
+        assert np.linalg.norm(d.approach_offset) < 1e-4
+    env.close()
