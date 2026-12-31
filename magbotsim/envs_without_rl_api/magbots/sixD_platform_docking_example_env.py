@@ -157,6 +157,9 @@ class SixDPlatformMagBotDockingExampleEnv(BasicMagBotEnv):
         """Rebuild the MuJoCo model and data with the MagBot parked in the station and the movers undocked, and refresh the cached
         IDs.
         """
+        # the movers are free in the new model, also if they carry the MagBot in the current one: actuators for all DoFs
+        for controller in self.impedance_controllers:
+            controller.set_joint_mask(DockingHandover.JOINT_MASK_FREE.copy())
         custom_model_xml_strings = self._custom_xml_string_callback(custom_model_xml_strings=self.custom_model_xml_strings_before_cb)
         model_xml_str = self.generate_model_xml_string(
             mover_start_xy_pos=self.initial_mover_start_xy_pos, mover_goal_xy_pos=None, custom_xml_strings=custom_model_xml_strings

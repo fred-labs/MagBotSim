@@ -220,3 +220,20 @@ def test_a_monitor_needs_a_reset_and_valid_radii():
     monitor.update(env.model, env.data)
     assert monitor.dockings == []
     env.close()
+
+
+def test_a_reload_while_the_magbot_is_carried_parks_it_again():
+    """``reload_model()`` while the movers carry the MagBot parks it and frees the movers, which can dock and pick it up again."""
+    env = make_env()
+    docked, _ = dock(env)
+    out = docked.copy()
+    out[:, 0] += TAKE_OUT
+    move(env, docked, out, 0.5)
+    assert env.magbots.connections_carried.all()
+    env.reload_model()
+    assert env.handover.connections_parked.all() and not env.magbots.connections_carried.any()
+    assert env.docking_monitor.dockings == []
+    dock(env)
+    move(env, docked, out, 0.5)
+    assert len(by_handover(env.docking_monitor.dockings, 'pick_up')) == 2
+    env.close()
