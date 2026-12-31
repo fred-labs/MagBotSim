@@ -66,6 +66,9 @@ def _write_member(zf: zipfile.ZipFile, name: str, value: Any) -> None:
         np.lib.format.write_array(fh, arr, allow_pickle=False)
 
 
+# the commands a step() of a single-agent environment records of its action
+_ACTION_COMMANDS = ('action_requested', 'action_applied')
+
 # The recorders whose environments are recorded at the moment, and the MuJoCo control callback that serves them.
 # The callback is a ctypes function: a Python callable set with ``mujoco.set_mjcb_control`` makes MuJoCo's model compiler
 # fail, because it is also called for the compiler's internal ``MjData``, which has no Python object.
@@ -121,6 +124,8 @@ class Recorder:
         env = getattr(env, 'unwrapped', env)
         if not isinstance(env, magbotsim.BasicMagBotEnv):
             raise TypeError(f'a Recorder records an environment based on BasicMagBotEnv, not {type(env).__name__}')
+        if getattr(env, 'model', None) is None:
+            raise RecordingError('this environment has no MuJoCo model to record, e.g. because it was created with build_model=False')
         if env._recorder is not None:
             raise RecordingError('this environment is already being recorded')
         if int(every_n_cycles) < 1:
@@ -139,6 +144,14 @@ class Recorder:
 
         self._error: BaseException | None = None
         self._hooked: list[Any] = []
+        # the step() that records the action and the end of an episode, and the one set on the environment itself before it, if any
+        self._recorded_step: Any = None
+        self._replaced_step: Any = None
+        # the action the caller gave to the step() being executed, None if there is none or it is no array of numbers
+        self._given_action: np.ndarray | None = None
+        # whether a step() is being executed, and the number of cycles and the action commands before its action was recorded
+        self._in_step = False
+        self._before_action: tuple[int, dict[str, np.ndarray]] | None = None
         self._num_parts = 0
         self._num_snapshots = 0
         self._num_cycles = 0
@@ -170,6 +183,7 @@ class Recorder:
         _ACTIVE_RECORDERS.append(self)
         env._recorder = self
         try:
+            self._attach_step()
             self._attach_hooks()
         except BaseException:
             self._detach()
@@ -223,6 +237,14 @@ class Recorder:
         :param value: the mover's value
         """
         self.command(name, value, index=self._mover_index[controller.mover_joint_name], count=len(self._mover_index))
+
+    def base_action(self, action: Any) -> None:
+        """Record the requested action when the base class's ``step()`` begins: the one the caller gave to the environment's
+        outermost ``step()`` (see ``_attach_step()``) if it has the shape of the one the base class gets, otherwise the latter.
+        """
+        given = self._given_action
+        self._before_action = (self._num_cycles, {k: v for k, v in self._commands.items() if k in _ACTION_COMMANDS})
+        self.command('action_requested', given if given is not None and given.shape == np.shape(action) else action)
 
     def model_arrays(self, model: mujoco.MjModel, arrays: dict[str, Any]) -> None:
         """Store arrays with the model being recorded, once per model, e.g. a calibration a MagBot computed from it. Arrays of
@@ -321,6 +343,11 @@ class Recorder:
             _uninstall_callback()
         if self.env._recorder is self:
             self.env._recorder = None
+        if self._recorded_step is not None and vars(self.env).get('step') is self._recorded_step:
+            del self.env.step
+            if self._replaced_step is not None:
+                self.env.step = self._replaced_step
+        self._recorded_step = self._replaced_step = None
         for obj in self._hooked:
             if obj._recorder is self:
                 obj._recorder = None
@@ -499,6 +526,58 @@ class Recorder:
         params = dict(bound.arguments)
         params.pop(next(iter(params)))  # self
         return params
+
+    def _attach_step(self) -> None:
+        """Record the action a caller gives to ``step()`` of a single-agent environment, and the end of an episode from the flags
+        it returns to the caller. A subclass may override ``step()`` and change the action before, or the flags after, the base
+        class's, so the environment's outermost ``step()`` is wrapped, on this environment only and until the recording ends. The
+        action is the first argument of ``step()``, whatever its name; one that has not the shape of the action the base class's
+        ``step()`` gets, e.g. a dictionary or one component of the action, is recorded as the base class gets it. An action that
+        is refused before a control cycle ran with it is not recorded.
+        """
+        env = self.env
+        if not isinstance(env, magbotsim.BasicMagBotSingleAgentEnv):
+            return
+        self._replaced_step = vars(env).get('step')
+        step = env.step
+        signature = inspect.signature(step)
+        action_param = next(iter(signature.parameters.values()), None)
+
+        def given_action(args: tuple, kwargs: dict[str, Any]) -> np.ndarray | None:
+            if action_param is None:
+                return None
+            try:
+                action = signature.bind(*args, **kwargs).arguments.get(action_param.name)
+                if action_param.kind is inspect.Parameter.VAR_POSITIONAL and len(args) == 1:
+                    action = args[0]
+                return None if action is None else np.array(action, dtype=np.float64)
+            except (TypeError, ValueError):
+                return None  # no array of numbers, or a call step() itself refuses
+
+        @functools.wraps(step)
+        def recorded_step(*args: Any, **kwargs: Any) -> Any:
+            if self._in_step or env._recorder is not self:  # a step() that calls itself is one step of its caller
+                return step(*args, **kwargs)
+            self._in_step = True
+            self._given_action = given_action(args, kwargs)
+            try:
+                result = step(*args, **kwargs)
+            except BaseException:
+                if self._before_action is not None and self._before_action[0] == self._num_cycles:
+                    for name in _ACTION_COMMANDS:
+                        self._commands.pop(name, None)
+                    self._commands.update(self._before_action[1])
+                raise
+            finally:
+                self._in_step = False
+                self._given_action = self._before_action = None
+            _, _, terminated, truncated, _ = result
+            if env._recorder is self and (terminated or truncated):
+                self.event('episode_end', terminated=terminated, truncated=truncated)
+            return result
+
+        self._recorded_step = recorded_step
+        env.step = recorded_step
 
     def _attach_hooks(self) -> None:
         """Connect the impedance controllers and MagBots the environment holds as attributes (directly or in a list) to this

@@ -86,7 +86,7 @@ class LongHorizonGlobalTrajectoryPlanningEnv(BasicMagBotSingleAgentEnv):
     :param reward_per_step: reward per step (no collision and no goal reached), defaults to -1.0
     :param use_mj_passive_viewer: whether the MuJoCo passive_viewer should be used, defaults to False. If set to False, the Gymnasium
         MuJoCo WindowViewer with custom overlays is used.
-    :param timeout_steps: the number of steps after which the episode is terminated if no goal is reached by any mover within that
+    :param timeout_steps: the number of steps after which the episode is truncated if no goal is reached by any mover within that
         specified time limit, defaults to 50
     :param enable_energy_tracking: whether to track energy metrics for benchmarking purposes, defaults to False
     :param use_profile_frame: whether to add the collision-enabled profile frame, defaults to False
@@ -180,7 +180,7 @@ class LongHorizonGlobalTrajectoryPlanningEnv(BasicMagBotSingleAgentEnv):
         # observation space
         # observation:
         #   - velocities in x and y direction of each mover
-        #   - accelerations in x and y direction of each mover if learn_jerk = True
+        #   - commanded XY accelerations of each mover if learn_jerk = True
         # achieved_goal:
         #   the current (x,y)-position of each mover
         # desired_goal:
@@ -188,8 +188,8 @@ class LongHorizonGlobalTrajectoryPlanningEnv(BasicMagBotSingleAgentEnv):
         low_goals = np.zeros((self.num_movers * 2,))
         high_goals = np.array(
             [
-                np.max(self.x_pos_tiles) + (self.tile_size[0] / 2),
-                np.max(self.y_pos_tiles) + (self.tile_size[1] / 2),
+                np.max(self.x_pos_tiles) + self.tile_size[0],
+                np.max(self.y_pos_tiles) + self.tile_size[1],
             ]
             * self.num_movers
         )
@@ -222,14 +222,15 @@ class LongHorizonGlobalTrajectoryPlanningEnv(BasicMagBotSingleAgentEnv):
         self.max_xy_pos = (
             np.array(
                 [
-                    np.max(self.x_pos_tiles) + (self.tile_size[0] / 2),
-                    np.max(self.y_pos_tiles) + (self.tile_size[1] / 2),
+                    # tile_size is the half-size of a tile
+                    np.max(self.x_pos_tiles) + self.tile_size[0],
+                    np.max(self.y_pos_tiles) + self.tile_size[1],
                 ]
             )
             - safety_margin
         )
 
-        # minimum distance between any two goals
+        # Reference clearance for two movers. Goal sampling does not enforce this distance.
         if self.c_shape == 'circle':
             self.min_goal_dist = 2 * (self.c_size + self.c_size_offset)
         else:
@@ -259,8 +260,9 @@ class LongHorizonGlobalTrajectoryPlanningEnv(BasicMagBotSingleAgentEnv):
         if self.enable_energy_tracking:
             self.energy_tracker = EnergyEfficiencyMeasurement(
                 num_movers=self.num_movers,
-                dt=self.cycle_time,
+                dt=self.num_cycles * self.cycle_time,
             )
+            self._last_energy_time = 0.0
 
     def _compute_default_cam_config(
         self,
@@ -295,6 +297,10 @@ class LongHorizonGlobalTrajectoryPlanningEnv(BasicMagBotSingleAgentEnv):
         for idx_a, actuator_x_name in enumerate(self.mover_actuator_x_names):
             self.mover_actuator_x_ids[idx_a] = self.model.actuator(actuator_x_name).id
             self.mover_actuator_y_ids[idx_a] = self.model.actuator(self.mover_actuator_y_names[idx_a]).id
+
+        if self.learn_jerk:
+            ids = np.column_stack((self.mover_actuator_x_ids, self.mover_actuator_y_ids))
+            self.mover_actuator_actadr = self.model.actuator_actadr[ids]
 
         for mover_idx in range(self.num_movers):
             self.impedance_controllers[mover_idx].update_cached_mujoco_data(self.model)
@@ -376,13 +382,14 @@ class LongHorizonGlobalTrajectoryPlanningEnv(BasicMagBotSingleAgentEnv):
             self.viewer_collection.reload_model(self.model, self.data)
 
     def _reset_callback(self, options: dict[str, Any] | None = None) -> None:
-        """Reset the start and goal positions of all movers and reload the model. It is also checked whether the start positions are
-        collision-free (mover and wall collisions) and whether the new goals can be reached without mover or wall collisions.
+        """Reset the movers to collision-free start positions, sample goals clear of walls and reload the model.
 
         :param options: not used in this environment
+        :raises ValueError: if no collision-free start configuration is found within the attempt limit
         """
         if self.enable_energy_tracking:
             self.energy_tracker.reset()
+            self._last_energy_time = 0.0
 
         options = options or {}
 
@@ -390,52 +397,64 @@ class LongHorizonGlobalTrajectoryPlanningEnv(BasicMagBotSingleAgentEnv):
         self.last_goal_reached = 0
         self.collected_goals = np.zeros((self.num_movers,), dtype=np.uint32)
 
-        # sample new mover start positions
+        # Earlier placements can block all remaining space, so retry the entire configuration.
+        max_attempts = 20
+        for _ in range(max_attempts):
+            start_xy_pos = self._sample_start_positions()
+            if start_xy_pos is not None:
+                break
+        else:
+            raise ValueError(
+                f'No collision-free start positions found for {self.num_movers} movers after {max_attempts} attempts. '
+                'Check the collision sizes and offsets, use fewer movers or add more tiles.'
+            )
+
+        self._sample_goals()
+        self.reload_model(mover_start_xy_pos=start_xy_pos, mover_goal_xy_pos=self.goals)
+
+    def _sample_start_positions(self) -> np.ndarray | None:
+        """Try one placement, returning the XY positions or None if a mover exhausts its 100 attempts."""
         start_qpos = np.zeros((self.num_movers, 7))
         start_qpos[:, 2] = self.initial_mover_zpos
         start_qpos[:, 3] = 1  # quaternion (1,0,0,0)
 
-        # sample movers one after the other to ensure collision-free start positions
-        counter = 0
         for mover_idx in range(self.num_movers):
-            mover_pos_valid = False
-            while not mover_pos_valid:
-                counter += 1
-                if counter > 0 and counter % 100 == 0:
-                    logger.warn(
-                        f'Trying to find a collision-free start position for mover {mover_idx}. '
-                        + f'No valid position found within {counter} trails. Consider choosing fewer movers or more tiles.'
-                    )
-
-                # sample position for current mover
+            for _ in range(100):
                 start_qpos[mover_idx, :2] = self.np_random.uniform(low=self.min_xy_pos, high=self.max_xy_pos, size=(2,))
-
-                # check wall collision for current mover
                 pos_is_valid = self.qpos_is_valid(
                     qpos=start_qpos[mover_idx : mover_idx + 1],
                     c_size=self.c_size,
                     add_safety_offset=True,
                 )
+                if not pos_is_valid.all():
+                    continue
 
-                # check collision with previously placed movers
-                mover_collision = False
-                if mover_idx > 0:
-                    # only check collision with movers that have already been placed
-                    placed_movers_qpos = start_qpos[: mover_idx + 1]
-                    mover_collision = self.check_mover_collision(
-                        mover_names=self.mover_names[: mover_idx + 1],
-                        c_size=self.c_size,
-                        add_safety_offset=True,
-                        mover_qpos=placed_movers_qpos,
-                    )
+                if mover_idx == 0 or not self.check_mover_collision(
+                    mover_names=self.mover_names[: mover_idx + 1],
+                    c_size=self.c_size,
+                    add_safety_offset=True,
+                    mover_qpos=start_qpos[: mover_idx + 1],
+                ):
+                    break
+            else:
+                return None
 
-                if not mover_collision and pos_is_valid.all():
-                    mover_pos_valid = True
+        return start_qpos[:, :2]
 
-        self._sample_goals()
+    def step(self, action: np.ndarray) -> tuple[dict[str, np.ndarray], float, bool, bool, dict[str, Any]]:
+        """Execute one step (see ``BasicMagBotSingleAgentEnv.step()``).
 
-        # reload model with new start pos and goal pos
-        self.reload_model(mover_start_xy_pos=start_qpos[:, :2], mover_goal_xy_pos=self.goals)
+        The base class computes the observation, the info dictionary and the truncation before ``_on_step_end_callback()``
+        counts the goals reached in this step and samples new goals for these movers. Afterwards, the observation's
+        'desired_goal' is set to the new goals, the info dictionary is set to the new goal counts, and the truncation is
+        recomputed. The reward of this step is computed with the goals that were reached.
+        """
+        observation, reward, terminated, _, info = super().step(action)
+        observation['desired_goal'] = self.goals.flatten()
+        info['collected_goals'] = self.collected_goals.copy()
+        info['steps_since_goal'] = self.num_steps - self.last_goal_reached
+        truncated = self.compute_truncated(achieved_goal=observation['achieved_goal'], desired_goal=observation['desired_goal'], info=info)
+        return observation, reward, terminated, truncated, info
 
     def _step_callback(self, action):
         """Ensures the maximum dynamics of the actions (accelerations or jerks).
@@ -455,29 +474,23 @@ class LongHorizonGlobalTrajectoryPlanningEnv(BasicMagBotSingleAgentEnv):
         return action
 
     def _before_mujoco_step_callback(self, action: np.ndarray) -> None:
-        """Apply the next action, i.e. it sets the jerk or acceleration, ensuring the minimum and maximum velocity and acceleration
-        (for one cycle).
+        """Limit the action for one cycle using measured XY velocity and, in jerk mode, commanded acceleration.
 
         :param action: a numpy array of shape (num_movers * 2,), which specifies the next action (jerk or acceleration)
         """
         if action.shape != (self.num_movers, 2):
             action = action.reshape((self.num_movers, 2))
 
-        vel = self.get_mover_qvel(mover_names=self.mover_names, add_noise=True)[:, :2]
+        xy_vel = self.get_mover_qvel(mover_names=self.mover_names, add_noise=True)[:, :2]
         if self.learn_jerk:
-            acc = self.get_mover_qacc(mover_names=self.mover_names, add_noise=False)[:, :2]
+            acc = self.get_mover_set_acc()
             next_acc_tmp, next_jerk = self.ensure_max_dyn_val(current_values=acc, max_value=self.a_max_xy, next_derivs=action)
-            _, next_acc = self.ensure_max_dyn_val(
-                current_values=vel,
-                max_value=self.v_max_xy,
-                next_derivs=next_acc_tmp,
-            )
+            _, next_acc = self.ensure_max_dyn_val(current_values=xy_vel, max_value=self.v_max_xy, next_derivs=next_acc_tmp)
             if (next_acc_tmp != next_acc).any():
                 next_jerk = (next_acc - acc) / self.cycle_time
-            ctrl = next_jerk.copy()
+            ctrl = next_jerk
         else:
-            _, next_acc = self.ensure_max_dyn_val(current_values=vel, max_value=self.v_max_xy, next_derivs=action)
-            ctrl = next_acc.copy()
+            _, ctrl = self.ensure_max_dyn_val(current_values=xy_vel, max_value=self.v_max_xy, next_derivs=action)
 
         self.data.ctrl[self.mover_actuator_x_ids] = ctrl[:, 0]
         self.data.ctrl[self.mover_actuator_y_ids] = ctrl[:, 1]
@@ -501,9 +514,7 @@ class LongHorizonGlobalTrajectoryPlanningEnv(BasicMagBotSingleAgentEnv):
     def _sample_goals(self, mover_idxs: np.ndarray | None = None, current_goals: np.ndarray | None = None) -> None:
         """Sample new goal positions for specified movers.
 
-        This method generates new goal positions for the movers specified by their indices,
-        ensuring that all goals are collision-free and satisfy minimum distance constraints.
-        The sampling process continues until valid goal positions are found for all movers.
+        Each goal must clear the walls. There is no minimum distance between goals.
 
         :param mover_idxs: a numpy array containing the indices of movers that need new goal positions
         :param current_goals: a numpy array containing the current (x,y)-positions of all goals
@@ -561,17 +572,6 @@ class LongHorizonGlobalTrajectoryPlanningEnv(BasicMagBotSingleAgentEnv):
         :param observation: the current observation dictionary containing 'achieved_goal'
             and 'desired_goal' arrays
         """
-        if self.enable_energy_tracking:
-            # Get current velocities and accelerations for all movers
-            velocities = np.array(
-                [self.get_mover_qvel(mover_name=mover_name, add_noise=False)[:2].flatten() for mover_name in self.mover_names]
-            )
-            accelerations = np.array(
-                [self.get_mover_qacc(mover_name=mover_name, add_noise=False)[:2].flatten() for mover_name in self.mover_names]
-            )
-
-            self.energy_tracker.update(velocities, accelerations)
-
         self.num_steps += 1
 
         achieved_goal = observation['achieved_goal']
@@ -586,6 +586,8 @@ class LongHorizonGlobalTrajectoryPlanningEnv(BasicMagBotSingleAgentEnv):
             self.collected_goals += goal_reached.squeeze()
             self.last_goal_reached = self.num_steps
             self._sample_goals(np.where(goal_reached.squeeze(axis=0))[0], self.goals.copy())
+            # The reward uses the previous goals. The next action needs the new ones.
+            observation['desired_goal'] = self.goals.flatten()
 
     def _render_callback(self) -> None:
         """Update the Matplotlib2DViewer if ``show_2D_plot=True``."""
@@ -619,14 +621,15 @@ class LongHorizonGlobalTrajectoryPlanningEnv(BasicMagBotSingleAgentEnv):
             - if batch_size = 1:
                 True if the state is terminal, False otherwise
         """
-        reward = self.compute_reward(achieved_goal=achieved_goal, desired_goal=desired_goal, info=info)
-        return reward == self.reward_collision
+        batch_size, mover_collisions, wall_collisions = self._preprocess_info_dict(info=info)
+        terminated = np.bitwise_or(mover_collisions, wall_collisions)
+        return terminated if batch_size > 1 else bool(terminated[0])
 
     def compute_truncated(
         self,
         achieved_goal: np.ndarray,
         desired_goal: np.ndarray,
-        info: dict[str, Any] | None = None,
+        info: np.ndarray | dict[str, Any] | None = None,
     ) -> np.ndarray | bool:
         """Check whether the truncation condition is satisfied. Since the environment continues indefinitely, there is no
         truncation, unless the ``timeout_steps`` parameter is set, in which case an episode is truncated if no mover has
@@ -636,7 +639,7 @@ class LongHorizonGlobalTrajectoryPlanningEnv(BasicMagBotSingleAgentEnv):
             (x,y)-positions already achieved
         :param desired_goal: a numpy array of shape (batch_size, length desired_goal) or (length desired_goal,) containing the
             (x,y) goal positions of all movers
-        :param info: a dictionary containing auxiliary information, defaults to None
+        :param info: a dictionary or an array of dictionaries, one per batch entry. Missing ``steps_since_goal`` values default to zero.
         :return:
 
             - if batch_size > 1:
@@ -649,12 +652,15 @@ class LongHorizonGlobalTrajectoryPlanningEnv(BasicMagBotSingleAgentEnv):
         if not self.timeout_steps:
             return np.array([False] * batch_size) if batch_size > 1 else False
 
-        if info is None or 'steps_since_goal' not in info:
-            steps_since_goal = np.array([0] * batch_size) if batch_size > 1 else 0
+        if info is None:
+            steps_since_goal = np.zeros(batch_size, dtype=int)
+        elif isinstance(info, np.ndarray):
+            steps_since_goal = np.array([entry.get('steps_since_goal', 0) for entry in info])
         else:
-            steps_since_goal = info['steps_since_goal']
+            steps_since_goal = np.full(batch_size, info.get('steps_since_goal', 0))
 
-        return steps_since_goal > self.timeout_steps
+        truncated = steps_since_goal >= self.timeout_steps
+        return truncated if batch_size > 1 else bool(truncated[0])
 
     def compute_reward(
         self,
@@ -693,17 +699,24 @@ class LongHorizonGlobalTrajectoryPlanningEnv(BasicMagBotSingleAgentEnv):
         assert reward.shape == (batch_size,)
         return reward if batch_size > 1 else reward[0]
 
+    def get_mover_set_acc(self) -> np.ndarray:
+        """Return commanded XY accelerations in mover order, with shape (num_movers, 2) in m/s²."""
+        if not self.learn_jerk:
+            raise ValueError('Requires learn_jerk=True')
+
+        return self.data.act[self.mover_actuator_actadr]
+
     def _get_obs(self) -> dict[str, np.ndarray] | np.ndarray:
         """Return an observation based on the current state of the environment.
 
         :return: a dictionary containing the following keys and values:
             - 'observation':
 
-                - if ``learn_jerk=True``: a numpy array of shape (num_movers*2*2,) containing the (x,y)-velocities and
-                                          (x,y)-accelerations of each mover
-                                          ((x,y)-velo mover 1, (x,y)-velo mover 2, ..., (x,y)-acc mover 1, (x,y)-acc mover 2, ...)
-                - if ``learn_jerk=False``: a numpy array of shape (num_movers*2,) containing the (x,y)-velocities and of each mover
-                                           ((x,y)-velo mover 1, (x,y)-velo mover 2, ...)
+                - if ``learn_jerk=True``:
+                    a numpy array of shape (num_movers*4,) containing all measured XY velocities followed by all commanded
+                    XY accelerations, each in mover order
+                - if ``learn_jerk=False``:
+                    a numpy array of shape (num_movers*2,) containing the measured XY velocities in mover order
             - 'achieved_goal':
                 a numpy array of shape (num_movers*2,) containing the current (x,y)-positions of all movers
                 ((x,y)-pos mover 1, (x,y)-pos mover 2, ...)
@@ -714,10 +727,9 @@ class LongHorizonGlobalTrajectoryPlanningEnv(BasicMagBotSingleAgentEnv):
         mover_xy_pos = self.get_mover_qpos(mover_names=self.mover_names, add_noise=True)[:, :2]
         mover_xy_velos = self.get_mover_qvel(mover_names=self.mover_names, add_noise=True)[:, :2]
         if self.learn_jerk:
-            # no noise, because only SetAcc is available in a real system
-            mover_xy_accs = self.get_mover_qacc(mover_names=self.mover_names, add_noise=False)[:, :2]
-
-        observation = np.concatenate((mover_xy_velos, mover_xy_accs), axis=0) if self.learn_jerk else mover_xy_velos.copy()
+            observation = np.concatenate((mover_xy_velos, self.get_mover_set_acc()), axis=0)
+        else:
+            observation = mover_xy_velos
         achieved_goal = mover_xy_pos.copy()
         desired_goal = self.goals.copy()
 
@@ -756,13 +768,21 @@ class LongHorizonGlobalTrajectoryPlanningEnv(BasicMagBotSingleAgentEnv):
         assert not isinstance(mover_collision, np.ndarray)
         assert not isinstance(wall_collision, np.ndarray)
         info = {
-            'collected_goals': self.collected_goals,
+            'collected_goals': self.collected_goals.copy(),
             'mover_collision': mover_collision,
             'wall_collision': wall_collision,
             'steps_since_goal': self.num_steps - self.last_goal_reached,
         }
 
         if self.enable_energy_tracking:
+            # A collision can end the step before all num_cycles have elapsed.
+            if self.data.time > self._last_energy_time:
+                self.energy_tracker.dt = self.data.time - self._last_energy_time
+                self._last_energy_time = self.data.time
+                velocities = self.get_mover_qvel(self.mover_names)[:, :2]
+                accelerations = self.get_mover_qacc(self.mover_names)[:, :2]
+                self.energy_tracker.update(velocities, accelerations)
+
             info['energy_efficiency'] = {
                 'cumulative_energy_metric': self.energy_tracker.cumulative_energy_metric,
                 'average_energy_metric': self.energy_tracker.average_energy_metric,

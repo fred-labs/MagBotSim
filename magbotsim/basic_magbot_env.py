@@ -175,11 +175,24 @@ class BasicMagBotEnv:
         MuJoCo WindowViewer with custom overlays is used.
     :param use_profile_frame: whether to surround all exposed tile edges, including holes, with a static, collision-enabled
         profile frame, defaults to False. Profiles stay outside the tile footprints and have a fixed width of 0.05 m and height
-        of 0.10 m. Their top is 0.065 m above the tile surface (world z=0), with the bottom at z=-0.035 m. Rectangular tiles are supported.
+        of 0.10 m. Their top is 0.065 m above the tile surface (world z=0), with the bottom at z=-0.035 m.
+        Static supports fill any gap between the table and the profiles and covers. Rectangular tiles are supported.
         Raises ValueError if a section is too short or the frame would overlap tiles or other frame sections.
+    :param rotation_points: a numpy array of shape (num_points,2) containing the (x,y) positions at which a full 360° rotation of a
+        mover is possible, or None; defaults to None. These points are used by ``check_mover_rotation()`` and ``full_rotation_possible()``
+        to model rotation limitations of a MagLev system. If set to None, the rotation points of the
+        APS4322-0000-0000 (240mm tiles Beckhoff XPlanar) are configured for rotation limit checking. Note that rotation points are always
+        set, but the check is only executed, if ``check_mover_rotation()`` is called in a custom environment.
+    :param build_model: whether to build the MuJoCo model, defaults to True. If False, only configuration and geometry are
+        initialized; rendering is disabled and physical mover parameters (including meshes) are ignored. Checks require explicit
+        ``mover_qpos`` arrays of shape (M,7), with finite values and unit quaternions in (w,x,y,z) order (norm tolerance 1e-6).
+        Names and individual collision sizes must match the rows of each array; subsets with M <= num_movers are supported.
+        MuJoCo state getters and cache updates raise RuntimeError. MuJoCo must still be installed.
     """
 
     metadata = {'render_modes': ['human', 'rgb_array'], 'render_fps': 60}
+    _ALL_PAIRS_MAX_MOVERS = 8
+    _all_pairs: dict[int, tuple[np.ndarray, np.ndarray]] = {}  # num_movers -> all pairs (i < j); shared, read-only
 
     # the ``magbotsim.Recorder`` recording this environment, None if it is not recorded
     _recorder = None
@@ -211,6 +224,8 @@ class BasicMagBotEnv:
         custom_model_xml_strings: dict[str, str] | None = None,
         use_mj_passive_viewer: bool = False,
         use_profile_frame: bool = False,
+        rotation_points: np.ndarray | None = None,
+        build_model: bool = True,
     ) -> None:
         # rng
         self.rng_noise = np.random.default_rng()
@@ -261,12 +276,41 @@ class BasicMagBotEnv:
         self.layout_tiles_wc = np.pad(layout_tiles, ((0, 1), (0, 1)), mode='constant', constant_values=0)
         # precomputed wall-segment lookup table for qpos_is_valid
         self.walls_per_tile, self.n_walls_per_tile = self._precompute_wall_segments_fast()
+        # positions at which a full 360° rotation of a mover is possible (rotation limitations)
+        if rotation_points is not None:
+            rotation_points = np.asarray(rotation_points, dtype=np.float64)
+            if rotation_points.size == 0:
+                rotation_points = rotation_points.reshape((0, 2))
+            assert rotation_points.ndim == 2 and rotation_points.shape[1] == 2, (
+                f'rotation_points must be a numpy array of shape (num_points,2), got shape {rotation_points.shape}.'
+            )
+            self._rotation_points = rotation_points
+        else:
+            self._rotation_points = self.get_default_tile_rotation_points()
 
         # mover configuration
         self.num_movers = num_movers
         self.num_movers_wo_goal = (
             self.num_movers - initial_mover_goal_xy_pos.shape[1] if initial_mover_goal_xy_pos is not None else self.num_movers
         )
+
+        # collision detection uses only the configured collision shapes, not physical mover geometry
+        if collision_params is None:
+            collision_params = {}
+        self.c_shape = collision_params.get('shape', 'circle')
+        self.c_size = collision_params.get('size', 0.11)
+        self.c_size_offset = collision_params.get('offset', 0.0)
+        self.c_size_offset_wall = collision_params.get('offset_wall', 0.0)
+
+        if not build_model:
+            assert self.num_movers > 0, 'Number of movers must be >0.'
+            self._check_collision_params(check_mover_size=False)
+            self.model = None
+            self.data = None
+            self.render_mode = None
+            self.mover_names = [f'mover_{idx}' for idx in range(self.num_movers)]
+            return
+
         if mover_params is None:
             mover_params = {}
         self.mover_mass = mover_params.get('mass', 1.24)
@@ -299,14 +343,6 @@ class BasicMagBotEnv:
 
         self._check_mover_config(initial_mover_start_xy_pos, initial_mover_goal_xy_pos)
         self._resolve_mover_payload(mover_params.get('payload'))
-
-        # collision detection
-        if collision_params is None:
-            collision_params = {}
-        self.c_shape = collision_params.get('shape', 'circle')
-        self.c_size = collision_params.get('size', 0.11)
-        self.c_size_offset = collision_params.get('offset', 0.0)
-        self.c_size_offset_wall = collision_params.get('offset_wall', 0.0)
         self._check_collision_params()
 
         self.custom_model_xml_strings_before_cb = deepcopy(custom_model_xml_strings)
@@ -369,12 +405,19 @@ class BasicMagBotEnv:
     # RL                                              #
     ###################################################
 
+    def _update_kinematics(self) -> None:
+        """Refresh body poses and Jacobian inputs for the current qpos before computing controls."""
+        mujoco.mj_kinematics(self.model, self.data)
+        mujoco.mj_comPos(self.model, self.data)
+
     def render(self) -> np.ndarray | None:
         """Compute frames depending on the initially specified ``render_mode``. Before the corresponding viewer is updated,
         the ``_render_callback()`` is called to give the opportunity to add more functionality.
 
         :return: returns a numpy array if render_mode != 'human', otherwise it returns None (render_mode 'human')
         """
+        if self.model is None:
+            return None
         self._render_callback()
         if self.render_mode is not None:
             return self.viewer_collection.render(self.render_mode)
@@ -399,6 +442,28 @@ class BasicMagBotEnv:
     ###################################################
     # Collision and position validation checks        #
     ###################################################
+    def _validate_model_free_qpos(
+        self, mover_names: list[str], mover_qpos: np.ndarray | None, c_size: float | np.ndarray | None = None
+    ) -> None:
+        """Validate external poses and optional collision sizes without changing simulation input handling."""
+        if self.model is not None:
+            return
+        if mover_qpos is None:
+            raise ValueError('mover_qpos is required when build_model=False.')
+        if not isinstance(mover_qpos, np.ndarray) or mover_qpos.shape != (len(mover_names), 7):
+            raise ValueError('mover_qpos must have shape (len(mover_names), 7).')
+        if len(mover_qpos) > self.num_movers:
+            raise ValueError('mover_qpos must contain at most num_movers poses.')
+        if not np.isfinite(mover_qpos).all():
+            raise ValueError('mover_qpos must contain only finite values.')
+        if not np.allclose(np.linalg.norm(mover_qpos[:, 3:7], axis=1), 1.0, rtol=0.0, atol=1e-6):
+            raise ValueError('mover_qpos must contain unit quaternions in (w,x,y,z) order.')
+        if c_size is not None:
+            size = np.asarray(c_size)
+            shapes = ((), (len(mover_names),)) if self.c_shape == 'circle' else ((2,), (len(mover_names), 2))
+            if size.shape not in shapes or not np.isfinite(size).all() or not (size > 0).all():
+                raise ValueError('c_size must contain finite positive collision sizes matching the shape and number of movers.')
+
     @records_collision('mover_collision')
     def check_mover_collision(
         self,
@@ -425,10 +490,11 @@ class BasicMagBotEnv:
             False. Note that the same size offset is added for both movers.
         :param mover_qpos: the qpos of the movers specified as a numpy array of shape (num_movers,7) (x_p,y_p,z_p,w_o,x_o,y_o,z_o).
             If set to None, the current qpos of the movers in the MuJoCo model is used; defaults to None
-        :param add_qpos_noise: whether to add Gaussian noise to the qpos of the movers, defaults to False. Only used if mover_qpos is
-            not None.
+        :param add_qpos_noise: whether to add Gaussian noise to the qpos of the movers, defaults to False. Only used if mover_qpos is None.
         :return: True if the movers collide, False otherwise
         """
+        self._validate_model_free_qpos(mover_names, mover_qpos, c_size)
+
         if self.num_movers < 2:
             return np.bool_(False)
 
@@ -436,24 +502,28 @@ class BasicMagBotEnv:
             mover_qpos = self.get_mover_qpos(mover_names=mover_names, add_noise=add_qpos_noise)
 
         num_movers = len(mover_names)
-
         assert mover_qpos.shape == (num_movers, 7)
 
         adjusted_c_size = c_size + self.c_size_offset * int(add_safety_offset)
 
         qpos = mover_qpos[:, :2]
 
-        if self.c_shape == 'circle':
-            _max_interaction_dist = 2.0 * float(np.max(adjusted_c_size))
-        else:  # 'box'
-            if np.ndim(adjusted_c_size) == 1:
-                # Uniform half-extents (hx, hy): bounding radius = sqrt(hx^2 + hy^2).
-                _max_interaction_dist = 2.0 * float(np.hypot(adjusted_c_size[0], adjusted_c_size[1]))
-            else:
-                # Per-mover half-extents, shape (num_movers, 2).
-                _max_interaction_dist = 2.0 * float(np.max(np.hypot(adjusted_c_size[:, 0], adjusted_c_size[:, 1])))
-
-        i_idx, j_idx = self._build_spatial_pairs(qpos, _max_interaction_dist)
+        if num_movers <= self._ALL_PAIRS_MAX_MOVERS:
+            # all pairs are cheaper than the spatial hash's set-up for a few movers
+            if num_movers not in self._all_pairs:
+                self._all_pairs[num_movers] = np.triu_indices(num_movers, k=1)
+            i_idx, j_idx = self._all_pairs[num_movers]
+        else:
+            if self.c_shape == 'circle':
+                _max_interaction_dist = 2.0 * float(np.max(adjusted_c_size))
+            else:  # 'box'
+                if np.ndim(adjusted_c_size) == 1:
+                    # Uniform half-extents (hx, hy): bounding radius = sqrt(hx^2 + hy^2).
+                    _max_interaction_dist = 2.0 * float(np.hypot(adjusted_c_size[0], adjusted_c_size[1]))
+                else:
+                    # Per-mover half-extents, shape (num_movers, 2).
+                    _max_interaction_dist = 2.0 * float(np.max(np.hypot(adjusted_c_size[:, 0], adjusted_c_size[:, 1])))
+            i_idx, j_idx = self._build_spatial_pairs(qpos, _max_interaction_dist)
 
         if len(i_idx) == 0:
             return np.bool_(False)
@@ -467,7 +537,7 @@ class BasicMagBotEnv:
             # threshold is a scalar (2r)^2
             if np.ndim(adjusted_c_size) == 0:
                 return np.any(dist_sq <= (2.0 * float(adjusted_c_size)) ** 2)
-            c_size_arr = self.get_c_size_arr(c_size=adjusted_c_size, num_reps=self.num_movers)
+            c_size_arr = self.get_c_size_arr(c_size=adjusted_c_size, num_reps=num_movers)
             size_i = c_size_arr[i_idx]
             size_j = c_size_arr[j_idx]
             return np.any(dist_sq <= (size_i.flatten() + size_j.flatten()) ** 2)
@@ -481,7 +551,7 @@ class BasicMagBotEnv:
                 diag_size_sq = ((float(adjusted_c_size[0]) + float(adjusted_c_size[1])) * 2) ** 2
                 mask = dist_sq <= diag_size_sq
             else:
-                c_size_arr = self.get_c_size_arr(c_size=adjusted_c_size, num_reps=self.num_movers)
+                c_size_arr = self.get_c_size_arr(c_size=adjusted_c_size, num_reps=num_movers)
                 size_i = c_size_arr[i_idx]
                 size_j = c_size_arr[j_idx]
                 max_sizes = np.maximum(size_i, size_j)
@@ -636,14 +706,117 @@ class BasicMagBotEnv:
             False. Note that the same size offset is added for all movers.
         :param mover_qpos: a numpy array of shape (num_qpos,7) containing the qpos (x_p,y_p,z_p,w_o,x_o,y_o,z_o) of each mover or None.
             If set to None, the current qpos of each mover in the MuJoCo model is used; defaults to None
-        :param add_qpos_noise: whether to add Gaussian noise to the qpos of the movers, defaults to False. Only used if mover_qpos is
-            not None.
-        :return: a numpy array of shape (num_movers,), where an element is 1 if the qpos is valid (no wall collision), otherwise 0
+        :param add_qpos_noise: whether to add Gaussian noise to the qpos of the movers, defaults to False. Only used if mover_qpos is None.
+        :return: a numpy array of shape (num_movers,), where an element is 1 if a wall collision occurs, otherwise 0
         """
+        self._validate_model_free_qpos(mover_names, mover_qpos, c_size)
         if mover_qpos is None:
             mover_qpos = self.get_mover_qpos(mover_names=mover_names, add_noise=add_qpos_noise)
 
         return 1 - self.qpos_is_valid(mover_qpos, c_size, add_safety_offset)
+
+    def check_mover_rotation(
+        self,
+        mover_names: list[str],
+        mover_qpos: np.ndarray | None = None,
+        add_qpos_noise: bool = False,
+        tol: float = 0.001,
+        max_yaw_deviation: float = np.deg2rad(10.0),
+    ) -> np.ndarray:
+        """Check whether the movers specified in ``mover_names`` violate the rotation limits around the z-axis (yaw). Depending on
+        the MagLev system, a full 360° rotation of a mover may only be possible at certain positions. This method models such
+        limitations as follows: a full rotation is possible if the mover is within ``tol`` of one of the ``rotation_points``
+        (see ``full_rotation_possible()``). At all other positions, the yaw of a mover may deviate at most ``max_yaw_deviation``
+        from the nearest multiple of 90°.
+
+        :param mover_names: a list of mover names that should be checked (correspond to the body name of the mover in
+            the MuJoCo model)
+        :param mover_qpos: a numpy array of shape (num_movers,7) containing the qpos (x_p,y_p,z_p,w_o,x_o,y_o,z_o) of each mover or
+            None. If set to None, the current qpos of each mover in the MuJoCo model is used; defaults to None
+        :param add_qpos_noise: whether to add Gaussian noise to the qpos of the movers, defaults to False. Only used if mover_qpos is None.
+        :param tol: the maximum (x,y) distance between the center of a mover and a rotation point at which a full rotation is still
+            possible, defaults to 0.001 [m]. Must be finite and non-negative.
+        :param max_yaw_deviation: the maximum deviation of the yaw from the nearest multiple of 90° if the mover is not at a rotation
+            point, defaults to 10° (in rad). Must be finite and non-negative.
+        :return: a numpy array of shape (num_movers,), where an element is True if the rotation limit of the mover is violated,
+            otherwise False
+        """
+        if not np.isfinite(max_yaw_deviation) or max_yaw_deviation < 0:
+            raise ValueError('max_yaw_deviation must be finite and non-negative.')
+        self._validate_model_free_qpos(mover_names, mover_qpos)
+        if mover_qpos is None:
+            mover_qpos = self.get_mover_qpos(mover_names=mover_names, add_noise=add_qpos_noise)
+
+        assert mover_qpos.shape == (len(mover_names), 7)
+
+        # yaw angle extracted from quaternion stored as (w, qx, qy, qz) at indices 3-6
+        w_q = mover_qpos[:, 3]
+        q_x = mover_qpos[:, 4]
+        q_y = mover_qpos[:, 5]
+        q_z = mover_qpos[:, 6]
+        yaw = np.arctan2(2.0 * (w_q * q_z + q_x * q_y), 1.0 - 2.0 * (q_y * q_y + q_z * q_z))
+        # deviation from the nearest multiple of 90° in [-45°, 45°)
+        yaw_deviation = np.mod(yaw + np.pi / 4, np.pi / 2) - np.pi / 4
+
+        return ~self.full_rotation_possible(qpos=mover_qpos, tol=tol) & (np.abs(yaw_deviation) > max_yaw_deviation)
+
+    def full_rotation_possible(self, qpos: np.ndarray, tol: float = 0.001) -> np.ndarray:
+        """Check whether a full 360° rotation around the z-axis is possible at the (x,y) positions specified in ``qpos``, i.e.
+        whether the (x,y) distance between a position and at least one of the ``rotation_points`` is at most ``tol``. The
+        rotation points can be arbitrary positions. To model rotation limitations that cannot be described by points, e.g.
+        rotation areas, this method can be overridden (it is also used by ``check_mover_rotation()``).
+
+        This method allows to check multiple qpos at the same time. The orientation of the mover is ignored.
+
+        :param qpos: a numpy array of shape (num_qpos,7) containing the qpos (x_p,y_p,z_p,w_o,x_o,y_o,z_o) to be checked
+        :param tol: the maximum (x,y) distance between a position and a rotation point at which a full rotation is still possible,
+            defaults to 0.001 [m]. Must be finite and non-negative.
+        :return: a numpy array of shape (num_qpos,), where an element is True if a full rotation is possible, otherwise False
+        """
+        assert len(qpos.shape) == 2 and qpos.shape[1] == 7
+        if not np.isfinite(tol) or tol < 0:
+            raise ValueError('tol must be finite and non-negative.')
+
+        # squared (x,y) distances between all positions and all rotation points, shape (num_qpos, num_points)
+        diff = qpos[:, np.newaxis, :2] - self.rotation_points[np.newaxis, :, :]
+        dist_sq = np.sum(diff * diff, axis=2)
+
+        # without rotation points, np.any over the empty axis returns False for all positions
+        return np.any(dist_sq <= tol**2, axis=1)
+
+    def get_default_tile_rotation_points(self) -> np.ndarray:
+        """Return the default rotation points (see ``rotation_points``), which model one possible rotation limitation of a MagLev
+        system: a full 360° rotation of a mover is only possible at the center, the four corners, and the four edge midpoints of a
+        tile, and only if the mover fully covers existing tiles there. A rotation point must be surrounded by tiles, i.e. points at
+        the border of the tile layout or next to an absent tile are no rotation points.
+        This assumes that the rotating mover does not reach beyond the tiles touching the point, which holds for
+        movers whose half-diagonal is smaller than half a tile.
+
+        :return: a numpy array of shape (num_points,2) containing the (x,y) positions of the rotation points
+        """
+        # Candidate points form a grid spaced half a tile apart: the point with index (m, n) is located at
+        # (m * tile_size[0], n * tile_size[1]) relative to the upper left corner of the tile layout, and tile (i, j) touches
+        # the points with indices m in [2i, 2i+2] and n in [2j, 2j+2].
+        mask = np.ones((2 * self.num_tiles_x + 1, 2 * self.num_tiles_y + 1), dtype=bool)
+        # points at the border of the layout touch tiles outside the layout
+        mask[[0, -1], :] = False
+        mask[:, [0, -1]] = False
+        # points touched by an absent tile
+        for i, j in zip(*np.nonzero(self.layout_tiles == 0), strict=True):
+            mask[2 * i : 2 * i + 3, 2 * j : 2 * j + 3] = False
+        m, n = np.nonzero(mask)
+
+        origin_x = self.x_pos_tiles[0, 0] - self.tile_size[0]
+        origin_y = self.y_pos_tiles[0, 0] - self.tile_size[1]
+        return np.stack([origin_x + m * self.tile_size[0], origin_y + n * self.tile_size[1]], axis=1)
+
+    @property
+    def rotation_points(self) -> np.ndarray:
+        """Return the rotation points configured during initialization. This property cannot be reassigned.
+
+        :return: a numpy array of shape (num_points, 2) containing the (x,y) positions where a full 360° rotation is possible
+        """
+        return self._rotation_points
 
     def qpos_is_valid(self, qpos: np.ndarray, c_size: float | np.ndarray, add_safety_offset: bool = False) -> np.ndarray:
         """Check whether qpos is valid. This method considers the edges as imaginary walls if there is no other tile next to that
@@ -956,7 +1129,14 @@ class BasicMagBotEnv:
 
         :return: True if the window is open, False otherwise
         """
+        if self.model is None:
+            return False
         return self.viewer_collection.window_viewer_is_running()
+
+    def _require_model(self) -> None:
+        """Reject simulation state access when the model was not built."""
+        if self.model is None:
+            raise RuntimeError('MuJoCo state is unavailable with build_model=False. Pass mover_qpos explicitly to geometry checks.')
 
     def get_mover_qpos(self, mover_names: str | list[str], add_noise: bool = False) -> np.ndarray:
         """Return the qpos of several movers as a numpy array of shape (num_movers,7).
@@ -967,6 +1147,7 @@ class BasicMagBotEnv:
         :return: a numpy array of shape (num_movers,7) containing the qpos (x_p,y_p,z_p,w_o,x_o,y_o,z_o) of each mover. The order of
             the qpos corresponds to the order of the mover names.
         """
+        self._require_model()
         if isinstance(mover_names, str):
             mover_names = [mover_names]
 
@@ -994,10 +1175,16 @@ class BasicMagBotEnv:
         :return: a numpy array of shape (num_movers,6) containing the qvel (x,y,z,a,b,c) of each mover. The order of
             the qvel corresponds to the order of the mover names.
         """
+        self._require_model()
         if isinstance(mover_names, str):
             mover_names = [mover_names]
-        mover_indices = np.array([self.mover_name_to_idx[mover_name] for mover_name in mover_names], dtype=np.int32)
-        mover_qvel = self.data.qvel[self.mover_qvel_qacc_indices[mover_indices, :]]
+
+        # Fast path: caller requested all movers
+        if mover_names is self.mover_names:
+            mover_qvel = self.data.qvel[self.mover_qvel_qacc_indices]
+        else:
+            mover_indices = np.array([self.mover_name_to_idx[mover_name] for mover_name in mover_names], dtype=np.int32)
+            mover_qvel = self.data.qvel[self.mover_qvel_qacc_indices[mover_indices, :]]
 
         if add_noise:
             mover_qvel += self.rng_noise.normal(loc=0.0, scale=self.std_noise[1], size=mover_qvel.shape)
@@ -1013,6 +1200,7 @@ class BasicMagBotEnv:
         :return: a numpy array of shape (num_movers,6) containing the qacc (x,y,z,a,b,c) of each mover. The order of
             the qacc corresponds to the order of the mover names.
         """
+        self._require_model()
         if isinstance(mover_names, str):
             mover_names = [mover_names]
         mover_indices = np.array([self.mover_name_to_idx[mover_name] for mover_name in mover_names], dtype=np.int32)
@@ -1025,6 +1213,7 @@ class BasicMagBotEnv:
 
     def update_cached_mover_mujoco_data(self) -> None:
         """Update all cached information about MuJoCo objects, such as mover names, mover joint names, mover goal site names, etc."""
+        self._require_model()
         # mover names, mover joint names and goal site names (if goals exist)
         self.mover_names = mujoco_utils.get_mujoco_type_names(self.model, obj_type='body', name_pattern='mover')
         self.mover_joint_names = mujoco_utils.get_mujoco_type_names(self.model, obj_type='joint', name_pattern='mover')
@@ -1246,6 +1435,8 @@ class BasicMagBotEnv:
         """
         width, height, cover_thickness = 0.05, 0.10, 0.001
         profile_top = 0.065
+        profile_bottom = profile_top - height
+        support_height = profile_bottom + 2 * self.tile_size[2]
         edges = []
         outgoing = {}
         padded = np.pad(self.layout_tiles, 1)
@@ -1317,10 +1508,19 @@ class BasicMagBotEnv:
             cover_start = profile_end - outward * width / 2
             geoms.append(
                 f'\t\t\t<geom name="profile_frame_cover_{section_idx}" type="mesh" mesh="profile_frame_cover_mesh" '
-                f'pos="{cover_start[0]} {cover_start[1]} {profile_top - height}" '
+                f'pos="{cover_start[0]} {cover_start[1]} {profile_bottom}" '
                 f'xyaxes="{outward[0]} {outward[1]} 0 {direction[0]} {direction[1]} 0" '
                 'material="black" contype="1" conaffinity="1"/>'
             )
+            # Support the full section, including the end cover, without moving the profile.
+            if support_height > 0:
+                center = (start + end) / 2
+                half_size = (np.abs(end - start) + width * np.abs(outward)) / 2
+                geoms.append(
+                    f'\t\t\t<geom name="table_support_{section_idx}" type="box" '
+                    f'pos="{center[0]} {center[1]} {profile_bottom - support_height / 2}" '
+                    f'size="{half_size[0]} {half_size[1]} {support_height / 2}" material="gray"/>'
+                )
             for a, b in ((start, profile_end), (profile_end, end)):
                 bounds.append((np.minimum(a, b) - np.abs(outward) * width / 2, np.maximum(a, b) + np.abs(outward) * width / 2))
 
@@ -1570,15 +1770,16 @@ class BasicMagBotEnv:
         # worldbody
         x_pos_table = (np.max(self.x_pos_tiles) + self.tile_size[0]) / 2
         y_pos_table = (np.max(self.y_pos_tiles) + self.tile_size[1]) / 2
+        table_top = -2 * self.tile_size[2]
 
         xml_lines.extend(
             [
                 '\n\t<worldbody>',
                 '\t\t<light directional="true" ambient="0.2 0.2 0.2" diffuse="0.8 0.8 0.8" specular="0.3 0.3 0.3" castshadow="false" '
                 'pos="0 0 4" dir="0 0 -1" name="light0"/>',
-                f'\t\t<geom name="ground_plane" pos="{x_pos_table} {y_pos_table} {-self.tile_size[2] * 2 - self.table_height}" '
+                f'\t\t<geom name="ground_plane" pos="{x_pos_table} {y_pos_table} {table_top - self.table_height}" '
                 'type="plane" size="10 10 10" material="floor_mat"/>',
-                f'\t\t<geom name="table" pos="{x_pos_table} {y_pos_table} {-self.tile_size[2] - self.table_height / 2}" '
+                f'\t\t<geom name="table" pos="{x_pos_table} {y_pos_table} {table_top - self.table_height / 2}" '
                 f'size="{(self.num_tiles_x * (self.tile_size[0] * 2) + 0.1) / 2} '
                 f'{(self.num_tiles_y * (self.tile_size[1] * 2) + 0.1) / 2} {self.table_height / 2}" '
                 'type="box" material="gray" mass="20"/>',
@@ -1941,8 +2142,8 @@ class BasicMagBotEnv:
                 isinstance(self.mover_bumper_mass, np.ndarray) and (self.mover_bumper_mass == 0).all()
             ), 'Mover bumper mass is != 0, but no mover bumper mesh file is specified, i.e. no bumper is used.'
 
-    def _check_collision_params(self) -> None:
-        """Check that the collision shape and the size of the collision shape are as expected."""
+    def _check_collision_params(self, check_mover_size: bool = True) -> None:
+        """Validate collision parameters, optionally comparing their sizes with physical mover dimensions."""
         # check collision shape
         assert self.c_shape == 'circle' or self.c_shape == 'box', 'Unexpected collision shape. You can choose between circle and box.'
         # fmt: off
@@ -1958,6 +2159,20 @@ class BasicMagBotEnv:
                 'The shape of the size array (collision_params["size"]) has to be (2,) or (num_movers,2).'
             )
         # fmt: on
+
+        if not np.isfinite(self.c_size).all() or not (np.asarray(self.c_size) > 0).all():
+            raise ValueError('collision_params["size"] must contain finite positive values.')
+
+        # check offsets independently of physical mover geometry
+        assert isinstance(self.c_size_offset, float), 'Use a single float value to specify the size offset.'
+        assert isinstance(self.c_size_offset_wall, float), 'Use a single float value to specify the wall offset.'
+        if not np.isfinite(self.c_size_offset) or self.c_size_offset < 0:
+            raise ValueError('collision_params["offset"] must be finite and non-negative.')
+        if not np.isfinite(self.c_size_offset_wall) or self.c_size_offset_wall < 0:
+            raise ValueError('collision_params["offset_wall"] must be finite and non-negative.')
+
+        if not check_mover_size:
+            return
 
         # check size of collision shape
         for idx_mover in range(0, self.num_movers):
@@ -1989,12 +2204,6 @@ class BasicMagBotEnv:
                         f'Mover {idx_mover} is not completely included in collision shape. You can avoid this warning by choosing '
                         + 'a larger collision_params["size"] value.'
                     )
-
-        # check offsets
-        assert isinstance(self.c_size_offset, float), 'Use a single float value to specify the size offset.'
-        assert isinstance(self.c_size_offset_wall, float), 'Use a single float value to specify the wall offset.'
-        assert self.c_size_offset >= 0, 'collision_params["offset"] must be >= 0.'
-        assert self.c_size_offset_wall >= 0, 'collision_params["offset_wall"] must be >= 0.'
 
     def _check_mujoco_name_order(self) -> None:
         """Ensure that the mover names, joint and site names are ordered correctly. Thus, joint and site names for a

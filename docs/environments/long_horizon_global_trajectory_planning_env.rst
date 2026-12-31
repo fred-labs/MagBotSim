@@ -47,16 +47,27 @@ The observation space of this environment is a dictionary containing the followi
 Key              Value
 ================ =============================================================================================================
 observation      - if ``learn_jerk=True``:
-                   a numpy array of shape (num_movers*2*2,) containing the (x,y)-velocities and (x,y)-accelerations of
-                   each mover ((x,y)-velo mover 1, (x,y)-velo mover 2, ..., (x,y)-acc mover 1, (x,y)-acc mover 2, ...)
+                   a numpy array of shape (num_movers*4,) containing all current XY velocities followed by all
+                   desired XY accelerations, each in mover order
                  - if ``learn_jerk=False``:
-                   a numpy array of shape (num_movers*2,) containing the (x,y)-velocities and of each mover
-                   ((x,y)-velo mover 1, (x,y)-velo mover 2, ...)
+                   a numpy array of shape (num_movers*2,) containing the current XY velocities in mover order
  achieved_goal   a numpy array of shape (num_movers*2,) containing the current (x,y)-positions of all movers w.r.t. the
                  frame ((x,y)-pos mover 1, (x,y)-pos mover 2, ...)
  desired_goal    a numpy array of shape (num_movers*2,) containing the desired (x,y)-positions of all movers w.r.t the
                  base frame ((x,y) goal pos mover 1, (x,y) goal pos mover 2, ...)
 ================ =============================================================================================================
+
+Mover position and velocity measurements include the noise configured by ``std_noise``.
+In jerk mode, ``get_mover_set_acc()`` reads the commanded XY accelerations from the
+MuJoCo actuator state without adding measurement noise.
+
+When a mover reaches its goal, the reward reflects the goal it just reached.
+The observation returned by the same step already contains the new target in ``desired_goal``.
+
+With ``enable_energy_tracking=True``, ``info['energy_efficiency']`` includes the current step.
+The tracker samples simulated XY velocities and accelerations without added noise once per step.
+It estimates jerk from the acceleration difference divided by the elapsed simulation time,
+including when a collision shortens the step.
 
 Action Space
 ------------
@@ -97,13 +108,13 @@ Episode Termination and Truncation
 ----------------------------------
 
 Episodes are designed to run indefinitely with goals being continuously
-resampled. An episode only terminates under two conditions:
+resampled. An episode only ends under two conditions:
 
 1. **Collision**:
     If there is a collision, the episode terminates immediately.
 
 2. **Goal timeout**:
-    If no mover reaches any goal within a specified time limit (defined by the ``timeout_steps`` parameter, which defaults to 50 steps), the episode terminates.
+    If no mover reaches any goal within a specified time limit (defined by the ``timeout_steps`` parameter, which defaults to 50 steps), the episode is truncated.
     The timeout counter resets each time any mover reaches a goal.
 
 When any individual mover reaches its current goal, a new goal is automatically
@@ -162,6 +173,12 @@ To use the example, please install Stable-Baselines3 as described in the
         verbose=1
     )
     model.learn(total_timesteps=int(1e6))
+
+Variant with a Relative Observation
+-----------------------------------
+
+In the :ref:`relative variant <lh_global_trajectory_planning_relative_env>`, each mover's observation shows
+how far and in which direction its goal and the other movers are from its current position.
 
 Version History
 ---------------

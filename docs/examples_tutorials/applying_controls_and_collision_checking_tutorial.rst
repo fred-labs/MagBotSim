@@ -27,6 +27,7 @@ add the following code to your ``PandaBoxExampleEnv``:
         :return: a bool value indicating whether there has been a collision
         """
         for _ in range(0, num_cycles):
+            self._update_kinematics()
             # set mover controls
             for idx_mover in range(0, self.num_movers):
                 mujoco_utils.set_actuator_ctrl(
@@ -80,6 +81,9 @@ collisions and renders the environment. Let's take a closer look at the individu
 
 Cycle Times and Actuator Controls
 ---------------------------------
+At the start of each cycle, ``self._update_kinematics()`` refreshes the body poses and Jacobian inputs
+from the current ``qpos``. Call it once before the mover loop so all impedance controllers use the same state.
+
 Actuator controls can be easily set independently of the robot using MagBotSim's :ref:`mujoco_utils`,
 if the actuator names are known. Similar to a real system, where actuators expect new setpoints in 
 each control cycle, actuator controls are set in every cycle.  We apply the same actuator 
@@ -145,7 +149,7 @@ movers and tiles have simple shapes, such as cuboids or cylinders, which signifi
 collision checking problem. In addition, safety margins around a mover can be easily changed without 
 requiring building and compiling a new MuJoCo model. The collision shapes, sizes, and additional margins
 can be configured using the ``collision_params``. Please refer to the :ref:`basic_magbot_env` 
-documentation for more information about the ``collision_params``, ``check_wall_collision()``, and 
+documentation for more information about the ``collision_params``, ``check_wall_collision()``, and
 ``check_mover_collision()`` methods.
 
 The complete code for the ``PandaBoxExampleEnv`` can be found `here <https://github.com/ubi-coro/MagBotSim/blob/main/magbotsim/envs_without_rl_api/object_manipulation/panda_box_env.py>`_.

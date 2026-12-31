@@ -5,7 +5,8 @@
 
 ``test_model_options.py`` compares them with ``fixtures/default_models.json``, which this module writes
 (``python -m tests.default_models``): the fixture pins the models these environments generate with every model option off,
-so that an option left at its default is shown to change none of them. A deliberate change to a default model rewrites it.
+so that an option left at its default is shown to change none of them. A deliberate change to a default model, ours or
+upstream's, rewrites it.
 """
 
 import hashlib

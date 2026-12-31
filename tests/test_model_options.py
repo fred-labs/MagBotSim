@@ -6,6 +6,7 @@ mover): both off by default, and each against a closed-form expectation.
 """
 
 import json
+import re
 
 import gymnasium as gym
 import mujoco
@@ -13,12 +14,12 @@ import numpy as np
 import pytest
 
 import magbotsim
-from magbotsim import Recorder, Recording
+from magbotsim import GripperMagBotsAPM4330, Recorder, Recording, SixDPlatformMagBotsAPM4330
 from magbotsim.envs_without_rl_api.magbots.gripper_example_env import GripperMagBotExampleEnv
 from magbotsim.envs_without_rl_api.magbots.sixD_platform_example_env import SixDPlatformMagBotExampleEnv
 from magbotsim.magbots import weight
 
-from tests import default_models
+from tests import default_models, test_docking_stations as docking
 
 gym.register_envs(magbotsim)
 
@@ -127,10 +128,59 @@ def test_weight_is_carried_by_the_movers(kind, no_window):
     np.testing.assert_allclose(carried.sum(), magbot_mass * g, rtol=1e-3)
     sink = np.array([off.data.xpos[off.model.body(n).id][2] - d.xpos[b][2] for n, b in zip(off.mover_names, movers, strict=True)])
     np.testing.assert_allclose(sink, (carried + adapters) / STIFF[2], rtol=0.02)
-    # without the option, the couplings carry nothing (below 1 mN)
+    # without the option, the couplings carry nothing: below 2 mN, the solver's residual at the soft welds, which a longer hold
+    # does not lower (under 1e-4 of the MagBots' weight)
     m0, d0 = off.model, off.data
     carried_off = [-d0.qfrc_constraint[mover_dof_z(m0, m0.body(n).id)] for n in off.mover_names]
-    np.testing.assert_allclose(carried_off, 0.0, atol=1e-3)  # N
+    np.testing.assert_allclose(carried_off, 0.0, atol=2e-3)  # N
+
+
+@pytest.mark.parametrize('weight_on_movers', [False, True])
+@pytest.mark.parametrize('magbot_class', [SixDPlatformMagBotsAPM4330, GripperMagBotsAPM4330])
+def test_weight_acts_on_the_adapters_of_movers_attached_at_run_time(magbot_class, weight_on_movers):
+    """Without mover indices every mover can be attached at run time and has an adapter, which weighs only with the option."""
+    num_movers = magbot_class.NUM_CONNECTIONS + 1
+    magbots = magbot_class(num_magbots=1, num_movers=num_movers, weight_on_movers=weight_on_movers)
+    parts = magbots.generate_magbot_xml_strings(np.array([[0.5, 0.5, 0.001]]), {'custom_mover_body_xml_str_list': [None] * num_movers})
+    adapters = parts['custom_mover_body_xml_str_list']
+    gravcomp = '0' if weight_on_movers else '1'
+    assert [re.findall(r'gravcomp="([^"]*)"', adapter) for adapter in adapters] == [[gravcomp]] * num_movers
+
+
+def test_a_parked_gripper_with_its_weight_needs_a_larger_switch_tol(monkeypatch):
+    """Its weight moves a parked gripper's rail mounts by more than the default ``switch_tol`` of the handover, which then picks up
+    only some of them; the documented 3 mm picks up all.
+    """
+
+    class WeightedGripper(GripperMagBotsAPM4330):
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, **{'weight_on_movers': True, **kwargs})
+
+    monkeypatch.setitem(docking.NUM_MOVERS, WeightedGripper, docking.NUM_MOVERS[GripperMagBotsAPM4330])
+    monkeypatch.setitem(docking.STATION_CLASSES, WeightedGripper, docking.STATION_CLASSES[GripperMagBotsAPM4330])
+    handover, model = docking._make_model(WeightedGripper)
+    data = mujoco.MjData(model)
+    mujoco.mj_forward(model, data)
+    handover.park_all(model, data, np.zeros((1, handover.num_connections), dtype=int))
+    mover_dofs = np.concatenate([np.arange(6) + model.joint(f'mover_joint_{i}').dofadr[0] for i in range(handover.magbots.num_movers)])
+    for _ in range(1000):
+        data.qvel[mover_dofs] = 0.0  # nothing levitates the free movers of this scene
+        mujoco.mj_step(model, data)
+
+    # the movers dock at the nominal poses and leave along the take-out axis
+    poses = handover.stations[0].get_mover_poses(z_m=docking.MOVER_Z)
+    for i, pose in enumerate(poses):
+        docking._set_mover_pose(model, data, i, pose[:2], pose[5])
+    set_positions = np.array([data.qpos[model.joint(f'mover_joint_{i}').qposadr[0] :][:2] for i in range(handover.magbots.num_movers)])
+    _, take_out_axis = docking._axes(handover)
+    shift = np.linalg.norm(handover.get_rail_mount_xy(data)[0] - poses[:, :2], axis=1)
+    assert 0.001 < shift.max() < 0.0025
+    for switch_tol, all_picked_up in ((handover.switch_tol, False), (0.003, True)):
+        handover.switch_tol = switch_tol
+        handover.reset_handover_detection()
+        handover.update(model, data, set_positions)
+        handover.update(model, data, set_positions + 0.01 * take_out_axis)
+        assert handover.magbots.connections_carried.all() == all_picked_up
 
 
 @pytest.mark.parametrize('kind', ['sixd', 'gripper'])

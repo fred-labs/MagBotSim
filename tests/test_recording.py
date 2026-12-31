@@ -13,6 +13,7 @@ import pytest
 
 import magbotsim
 from magbotsim import BasicMagBotEnv, BasicMagBotMultiAgentEnv, Recorder, Recording
+from magbotsim.rl_envs.trajectory_planning.long_horizon_global_trajectory_planning_env import LongHorizonGlobalTrajectoryPlanningEnv
 from magbotsim.utils import recording
 from magbotsim.utils.recording import RecordingError, RecordingIncompleteError
 
@@ -207,9 +208,36 @@ def test_6d_platform_magbots_record(tmp_path, no_viewer):
     rec_file = Recording(rec.path)
     assert len(rec_file) == 6
     assert np.array_equal(rec_file.command('platform_setpose_requested')[0], setposes)
-    assert rec_file.command('platform_mover_setpose').shape == (6, 2, 2, 7)
+    assert rec_file.command('platform_mover_setpose').shape == (6, 2, 2, 6)
     assert rec_file.command('mover_pose_requested').shape == (6, env.num_movers, 7)
-    assert not np.isnan(rec_file.command('mover_wrench_applied')[0]).any()
+    # the impedance controllers apply x, y, z, a and b; the MagBots turn their attached movers about c with their own actuators
+    wrench = rec_file.command('mover_wrench_applied')[0]
+    assert not np.isnan(wrench[:, :5]).any()
+    assert np.isnan(wrench[:, 5]).all()
+    env.close()
+
+
+def test_a_refused_6d_platform_setpose_is_not_recorded(tmp_path, no_viewer):
+    """A setpose the inverse kinematics refuses leaves the recorded request and its mover setpose a pair."""
+    from magbotsim.envs_without_rl_api.magbots.sixD_platform_example_env import SixDPlatformMagBotExampleEnv
+
+    env = SixDPlatformMagBotExampleEnv(render_mode=None)
+    setposes = np.array([[0.56, 0.36, 0.24, 0, 0, 0], [1.32, 0.36, 0.2661825, 0, 0, np.deg2rad(-45)]])
+    refused = setposes.copy()
+    refused[0, 0] = np.inf
+    with Recorder(env, tmp_path / 'refused.npz') as rec:
+        mover_setposes = env.magbots.platformSetPose2MoverSetPose(setposes, 0.001)
+        with pytest.raises(ValueError, match='finite'):
+            env.magbots.platformSetPose2MoverSetPose(refused, 0.001)
+        with pytest.raises(ValueError, match='Mover heights'):
+            env.magbots.platformSetPose2MoverSetPose(setposes + 0.01, np.zeros(3))
+        unreachable = setposes.copy()
+        unreachable[0, 2] = 5.0
+        with pytest.raises(ValueError, match='linkage range'):
+            env.magbots.platformSetPose2MoverSetPose(unreachable, 0.001)
+    rec_file = Recording(rec.path)
+    assert np.array_equal(rec_file.command('platform_setpose_requested')[-1], setposes)
+    assert np.array_equal(rec_file.command('platform_mover_setpose')[-1], mover_setposes)
     env.close()
 
 
@@ -373,7 +401,9 @@ def test_a_calibration_built_before_the_recording_switches_to_its_model_is_recor
         model_xml_str = env.generate_model_xml_string(
             mover_start_xy_pos=start_xy + 0.05,
             mover_goal_xy_pos=None,
-            custom_xml_strings=env._custom_xml_string_callback(custom_model_xml_strings=env.custom_model_xml_strings_before_cb),
+            custom_xml_strings=env._custom_xml_string_callback(
+                custom_model_xml_strings=env.custom_model_xml_strings_before_cb, mover_start_xy_pos=start_xy + 0.05
+            ),
         )
         env.magbots = gripper
         # the new model is set and calibrated while the environment still holds the previous model's data, by a gripper
@@ -408,7 +438,9 @@ def test_a_model_switched_to_just_before_close_is_recorded_with_its_calibration(
         model_xml_str = env.generate_model_xml_string(
             mover_start_xy_pos=start_xy + 0.05,
             mover_goal_xy_pos=None,
-            custom_xml_strings=env._custom_xml_string_callback(custom_model_xml_strings=env.custom_model_xml_strings_before_cb),
+            custom_xml_strings=env._custom_xml_string_callback(
+                custom_model_xml_strings=env.custom_model_xml_strings_before_cb, mover_start_xy_pos=start_xy + 0.05
+            ),
         )
         env.magbots = gripper
         # a new model and data, calibrated on, and the recording closed before they are evaluated
@@ -716,3 +748,246 @@ def test_documented_example(tmp_path):
     assert np.all(np.isfinite(distance_01))
     assert isinstance(contacts, list)
     env.close()
+
+
+@pytest.mark.parametrize('env_id', ['LongHorizonGlobalTrajectoryPlanningEnv-v0', 'LongHorizonGlobalTrajectoryPlanningEnvRelative-v0'])
+def test_a_timed_out_episode_is_recorded_as_ended(env_id, tmp_path):
+    """These environments recompute the truncation after the base class's ``step()``; the event follows what the caller gets."""
+    env = gym.make(env_id, layout_tiles=np.ones((4, 4)), num_movers=1, show_2D_plot=False, render_mode=None, timeout_steps=3).unwrapped
+    env.reset(seed=0)
+    with Recorder(env, tmp_path / 'timeout.npz') as rec:
+        for seed in (1, 2):
+            truncated = False
+            while not truncated:
+                _, _, terminated, truncated, _ = env.step(np.zeros(env.action_space.shape))
+                assert not terminated
+            env.reset(seed=seed)
+    rec_file = Recording(rec.path)
+    events = [(kind, info) for kind, info in zip(rec_file.event_kind, rec_file.event_info, strict=True) if kind in ('episode_end', 'reset')]
+    assert [kind for kind, _ in events] == ['episode_end', 'reset'] * 2
+    assert events[0][1] == {'terminated': False, 'truncated': True}
+    env.close()
+
+
+@pytest.mark.parametrize('env_id', ['LongHorizonGlobalTrajectoryPlanningEnv-v0', 'LongHorizonGlobalTrajectoryPlanningEnvRelative-v0'])
+def test_the_requested_action_is_the_one_given_to_step(env_id, tmp_path):
+    """The relative environment clips the action before the base class's ``step()``; the recording holds what the caller gave."""
+    env = gym.make(env_id, layout_tiles=np.ones((4, 4)), num_movers=1, show_2D_plot=False, render_mode=None).unwrapped
+    env.reset(seed=0)
+    action = np.array([1000.0, -1000.0], dtype=env.action_space.dtype)
+    with Recorder(env, tmp_path / 'action.npz') as rec:
+        env.step(action)
+        env.step(action=action)
+    rec_file = Recording(rec.path)
+    assert (rec_file.command('action_requested') == action).all()
+    assert (np.abs(rec_file.command('action_applied')) <= env.action_space.high).all()
+    env.close()
+
+
+@pytest.mark.parametrize('flags', [(True, False), (False, True), (False, False)])
+def test_the_end_of_an_episode_follows_an_overridden_step(flags, tmp_path):
+    """Whatever the base class decided, an ``episode_end`` is recorded if and only if the environment's own ``step()`` returns one."""
+
+    class OverriddenStepEnv(LongHorizonGlobalTrajectoryPlanningEnv):
+        def step(self, action):
+            observation, reward, _, _, info = super().step(action)
+            return observation, reward, *flags, info
+
+    # timeout_steps=1: the class it overrides truncates every step
+    env = OverriddenStepEnv(layout_tiles=np.ones((4, 4)), num_movers=1, show_2D_plot=False, render_mode=None, timeout_steps=1)
+    env.reset(seed=0)
+    with Recorder(env, tmp_path / 'overridden.npz') as rec:
+        env.step(np.zeros(env.action_space.shape))
+    assert 'step' not in vars(env)  # the recorder leaves the environment as it was
+    env.step = own_step = env.step
+    Recorder(env, tmp_path / 'own_step.npz').close()
+    assert env.step is own_step
+    rec_file = Recording(rec.path)
+    expected = [{'terminated': flags[0], 'truncated': flags[1]}] if any(flags) else []
+    assert [info for kind, info in zip(rec_file.event_kind, rec_file.event_info, strict=True) if kind == 'episode_end'] == expected
+    env.close()
+
+
+def test_a_step_with_an_interface_of_its_own_is_recorded(tmp_path):
+    """A recorder passes on what the caller gives, whatever its name; an action that is no array is recorded as the base class gets it."""
+
+    class DictActionEnv(LongHorizonGlobalTrajectoryPlanningEnv):
+        def step(self, command=None, scale=1.0):
+            if command is None:
+                command = actions[3]
+            return super().step(command['xy'] if isinstance(command, dict) else command)
+
+    env = DictActionEnv(layout_tiles=np.ones((4, 4)), num_movers=1, show_2D_plot=False, render_mode=None)
+    env.reset(seed=0)
+    actions = [np.full(env.action_space.shape, value, dtype=env.action_space.dtype) for value in (0.1, 0.2, 0.3, 0.4, 0.5)]
+    step_before = env.step
+    with Recorder(env, tmp_path / 'interface.npz') as rec:
+        env.step({'xy': actions[0]})
+        env.step(command=actions[1])
+        env.step(None)
+        env.step(scale=2.0, command=actions[4])
+        step_before(actions[2])  # not the recorder's step()
+    requested = Recording(rec.path).command('action_requested')
+    assert np.array_equal(np.unique(requested[~np.isnan(requested).any(axis=1)], axis=0), np.array(actions, dtype=np.float64))
+    env.close()
+
+
+def test_an_action_step_refuses_is_not_recorded(tmp_path):
+    """An action of a wrong shape, refused before any cycle, leaves the recorded actions readable and the last accepted one last."""
+    env = LongHorizonGlobalTrajectoryPlanningEnv(layout_tiles=np.ones((4, 4)), num_movers=1, show_2D_plot=False, render_mode=None)
+    env.reset(seed=0)
+    action = np.full(env.action_space.shape, 0.1, dtype=env.action_space.dtype)
+    with Recorder(env, tmp_path / 'refused_action.npz') as rec:
+        with pytest.raises(AssertionError):
+            env.step(np.zeros(3))
+        env.step(action)
+        with pytest.raises(AssertionError):
+            env.step(np.zeros(3))
+    requested = Recording(rec.path).command('action_requested')
+    assert (requested == action.astype(np.float64)).all()
+    env.close()
+
+
+def test_an_action_refused_after_a_reset_within_step_is_not_recorded(tmp_path):
+    """A reset evaluates the dynamics, but no control cycle runs with the refused action."""
+
+    class ResettingEnv(LongHorizonGlobalTrajectoryPlanningEnv):
+        def step(self, action):
+            self.reset(seed=1)
+            return super().step(action)
+
+    env = ResettingEnv(layout_tiles=np.ones((4, 4)), num_movers=1, show_2D_plot=False, render_mode=None)
+    env.reset(seed=0)
+    with Recorder(env, tmp_path / 'refused_after_reset.npz') as rec:
+        env.step(np.full(env.action_space.shape, 0.1))
+        with pytest.raises(AssertionError):
+            env.step(np.zeros(3))
+    requested = Recording(rec.path).command('action_requested')
+    assert requested.shape[1:] == env.action_space.shape
+    assert np.isnan(requested[-1]).all()
+    env.close()
+
+
+def test_an_action_refused_after_it_was_clipped_is_not_recorded(tmp_path):
+    class RefusingEnv(LongHorizonGlobalTrajectoryPlanningEnv):
+        refuse = False
+
+        def _before_mujoco_step_callback(self, action):
+            if self.refuse:
+                raise ValueError('refused')
+            return super()._before_mujoco_step_callback(action)
+
+    env = RefusingEnv(layout_tiles=np.ones((4, 4)), num_movers=1, show_2D_plot=False, render_mode=None)
+    env.reset(seed=0)
+    with Recorder(env, tmp_path / 'refused_late.npz') as rec:
+        env.step(np.full(env.action_space.shape, 0.1))
+        env.refuse = True
+        with pytest.raises(ValueError, match='refused'):
+            env.step(np.full(env.action_space.shape, 0.2))
+    rec_file = Recording(rec.path)
+    for name in ('action_requested', 'action_applied'):
+        np.testing.assert_allclose(rec_file.command(name), 0.1, rtol=1e-6)
+    env.close()
+
+
+def test_the_requested_action_outlives_a_reset_within_step(tmp_path):
+    """A ``step()`` that resets before it steps clears the commands; the action the caller gave is recorded with its cycles."""
+
+    class ResettingEnv(LongHorizonGlobalTrajectoryPlanningEnv):
+        def step(self, action):
+            self.reset(seed=1)
+            return super().step(action / 2)
+
+    env = ResettingEnv(layout_tiles=np.ones((4, 4)), num_movers=1, show_2D_plot=False, render_mode=None)
+    env.reset(seed=0)
+    with Recorder(env, tmp_path / 'reset_within_step.npz') as rec:
+        env.step(np.full(env.action_space.shape, 0.2))
+    rec_file = Recording(rec.path)
+    requested, applied = rec_file.command('action_requested'), rec_file.command('action_applied')
+    with_action = ~np.isnan(applied).any(axis=(1, 2))  # (snapshots, movers, 2)
+    assert with_action.sum() >= env.num_cycles
+    np.testing.assert_allclose(requested[with_action], 0.2, rtol=1e-6)
+    np.testing.assert_allclose(applied[with_action], 0.1, rtol=1e-6)
+    env.close()
+
+
+def test_an_action_that_is_not_one_argument_is_recorded_as_the_base_class_gets_it(tmp_path):
+    class ComponentsEnv(LongHorizonGlobalTrajectoryPlanningEnv):
+        def step(self, *components):
+            return super().step(np.array(components, dtype=self.action_space.dtype))
+
+    class SplitActionEnv(LongHorizonGlobalTrajectoryPlanningEnv):
+        def step(self, x, y=0.2):
+            return super().step(np.array([x, y], dtype=self.action_space.dtype))
+
+    class KeywordActionEnv(LongHorizonGlobalTrajectoryPlanningEnv):
+        def step(self, *, scale=1.0, action):
+            return super().step(action)
+
+    class ReshapingEnv(LongHorizonGlobalTrajectoryPlanningEnv):
+        def step(self, action):
+            return super().step(np.reshape(action, -1))
+
+    action = np.array([0.1, 0.2])
+    calls = [
+        (ComponentsEnv, lambda env: env.step(*action)),
+        (SplitActionEnv, lambda env: env.step(action[0])),
+        (KeywordActionEnv, lambda env: env.step(scale=2.0, action=action)),
+        (ReshapingEnv, lambda env: (env.step(action), env.step(action[None]))),
+    ]
+    for env_class, call in calls:
+        env = env_class(layout_tiles=np.ones((4, 4)), num_movers=1, show_2D_plot=False, render_mode=None)
+        env.reset(seed=0)
+        with Recorder(env, tmp_path / f'{env_class.__name__}.npz') as rec:
+            call(env)
+        requested = Recording(rec.path).command('action_requested')
+        assert requested.shape[1:] == action.shape
+        np.testing.assert_allclose(requested, np.broadcast_to(action, requested.shape), rtol=1e-6)
+        env.close()
+
+
+def test_a_step_that_calls_itself_is_one_step(tmp_path):
+    class RepeatingEnv(LongHorizonGlobalTrajectoryPlanningEnv):
+        repeats = 0
+
+        def step(self, action):
+            if self.repeats < 2:
+                self.repeats += 1
+                self.step(action / 2)
+            return super().step(action)
+
+    # timeout_steps=1: every step ends the episode
+    env = RepeatingEnv(layout_tiles=np.ones((4, 4)), num_movers=1, show_2D_plot=False, render_mode=None, timeout_steps=1)
+    env.reset(seed=0)
+    with Recorder(env, tmp_path / 'repeating.npz') as rec:
+        env.step(np.full(env.action_space.shape, 0.2))
+    rec_file = Recording(rec.path)
+    assert list(rec_file.event_kind).count('episode_end') == 1
+    np.testing.assert_allclose(rec_file.command('action_requested'), 0.2, rtol=1e-6)
+    env.close()
+
+
+def test_a_calibration_built_on_demand_is_not_recorded(tmp_path, no_viewer):
+    """It comes from a model of the gripper's own, not from the recorded one; reading it says that the recording has none."""
+    from magbotsim import GripperMagBotsAPM4330
+    from magbotsim.envs_without_rl_api.magbots.gripper_example_env import GripperMagBotExampleEnv
+
+    env = GripperMagBotExampleEnv(render_mode=None)
+    indices = {name: getattr(env, name) for name in ('indices_mover_c0', 'indices_mover_c1', 'indices_mover_c2')}
+    env.magbots = GripperMagBotsAPM4330(num_magbots=2, num_movers=env.num_movers, **indices)
+    with Recorder(env, tmp_path / 'on_demand.npz') as rec:
+        env.magbots.gripperSetPose2MoverSetPose(np.array([[0.48, 0.36, 0.3, 0, 0, 0, 0.01]] * 2), 0.001, single_track=False)
+        mujoco.mj_step(env.model, env.data)
+    assert env.magbots.finger_distance_max is not None
+    rec_file = Recording(rec.path)
+    assert 'gripper_mover_setpose' in rec_file.command_names
+    with pytest.raises(RecordingError, match='calibration'):
+        rec_file.gripper_finger_calibration()
+    env.close()
+
+
+def test_an_environment_without_a_model_is_refused(tmp_path):
+    env = BasicMagBotEnv(layout_tiles=np.ones((3, 3)), num_movers=1, render_mode=None, build_model=False)
+    with pytest.raises(RecordingError, match='no MuJoCo model'):
+        Recorder(env, tmp_path / 'no_model.npz')
+    assert not (tmp_path / 'no_model.npz').exists()

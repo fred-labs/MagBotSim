@@ -79,10 +79,10 @@ Its output:
 
 .. code-block:: text
 
-    Recording('run.npz', magbotsim.rl_envs.trajectory_planning.long_horizon_global_trajectory_planning_env:LongHorizonGlobalTrajectoryPlanningEnv, 909 snapshots, 5 episodes)
+    Recording('run.npz', magbotsim.rl_envs.trajectory_planning.long_horizon_global_trajectory_planning_env:LongHorizonGlobalTrajectoryPlanningEnv, 929 snapshots, 6 episodes)
     ['action_applied', 'action_requested', 'mover_pose_requested', 'mover_wrench_applied', 'mover_wrench_requested']
-    closest approach of movers 0 and 1: 0.2435 m at t=0.216 s (episode 3)
-    mover heights there: [0.01249 0.01249 0.01249] m
+    closest approach of movers 0 and 1: 0.3361 m at t=0.000 s (episode 2)
+    mover heights there: [0.009 0.009 0.009] m
     contacts: 0
 
 A recording of a gripper MagBot holds the finger calibration of each model, so the finger angle the inverse kinematics
@@ -112,7 +112,14 @@ What a Recording Does Not Hold
   a snapshot restores the world, but continuing a run from it with the same controller is not the same run.
 * The actions of multi-agent environments, whose ``step()`` is the environment's own; their states and collisions are
   recorded.
+* The ends of episodes of a ``step`` method that was looked up before the recorder started (``step = env.step``): the recorder
+  replaces the environment's ``step()`` while it records.
 * Commands of controllers and MagBots that the environment does not hold as attributes.
+* A finger calibration the gripper MagBot builds on demand, on a model of its own, because its
+  ``update_cached_mujoco_data()`` was not called with the recorded model: ``gripper_finger_calibration()`` then raises an error.
+* Changes to a model during the run: each model is stored as it is when first seen. ``DockingHandover`` writes the pose of a
+  station weld into the model when it parks a rail mount, so a snapshot restored after a rail mount was parked during the
+  recording has the weld's earlier pose, and the forces and motion computed from it differ from those of the run.
 * Runs with the RK4 integrator, which evaluates the dynamics four times per step; a recorder refuses them.
 
 A recorder needs MuJoCo's control callback, which is global to the process; it refuses to start when another callback is
@@ -296,7 +303,9 @@ given, and is cleared at a reset and when a new model is loaded.
      - Meaning
    * - ``action_requested``
      - action shape
-     - the action given to ``step()`` of a single-agent environment, before it is clipped to the action space
+     - the action given to ``step()`` of a single-agent environment, before it is clipped to the action space;
+       one that has not the shape of the action the environment passes to the base class's ``step()``, e.g. a dictionary or
+       one component of the action, is recorded as passed there. One refused before a control cycle ran with it is not recorded
    * - ``action_applied``
      - environment-specific
      - the action after the clip and ``_step_callback()``, i.e. the action the environment applies in each cycle
@@ -308,17 +317,16 @@ given, and is cleared at a reset and when a new model is loaded.
      - the forces [N] and torques [Nm] the impedance controller computed, before ``ctrl_callback()``
    * - ``mover_wrench_applied``
      - (movers, 6)
-     - the forces and torques after ``ctrl_callback()``, as written to ``ctrl``; NaN for masked joints
+     - the forces and torques after ``ctrl_callback()``, as written to ``ctrl``; NaN for masked joints, e.g. the c-rotation
+       of a mover attached to a MagBot, which the MagBot's own actuator turns. In the cycle of a pick-up, a
+       ``DockingHandover`` updated after the controllers clears the c-torque in ``ctrl``, not in this array
    * - ``platform_setpose_requested``
      - (samples, 6)
      - the platform pose (x, y, z [m], Euler angles xyz [rad]) given to the 6D-platform MagBot's inverse kinematics
        ``platformSetPose2MoverSetPose()``, before its limits
    * - ``platform_mover_setpose``
-     - (samples, 2, 7)
-     - the mover poses that inverse kinematics returned (quaternions)
-   * - ``platform_mover_setpose_euler``
      - (samples, 2, 6)
-     - the same, when called with ``use_euler=True``
+     - the mover poses that inverse kinematics returned (Euler angles xyz)
    * - ``gripper_setpose_requested``
      - (samples, 7)
      - the gripper pose (x, y, z [m], Euler angles xyz [rad], finger distance [m]) given to the gripper MagBot's
@@ -352,7 +360,8 @@ Events
    * - ``episode_end``
      - ``step()`` of a single-agent environment returns ``terminated`` or ``truncated``. ``terminated``, ``truncated``.
        A truncation by a Gymnasium wrapper, e.g. the ``TimeLimit`` of ``gym.make()``, happens outside the environment and
-       is not recorded; the episode's end is then the following ``reset``
+       is not recorded; the episode's end is then the following ``reset``. The event of an environment that calls ``reset()``
+       within its own ``step()`` follows that ``reset``
    * - ``mover_collision``
      - ``check_mover_collision()`` detects a collision in the current state (no ``mover_qpos`` given); ``movers``: the
        names of the movers checked

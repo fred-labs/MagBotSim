@@ -41,9 +41,29 @@ couples two movers into a composite robotic platform. The 6D-Platform MagBot is 
 compatible with all industrial MagLev systems. Additionally, the MagBot can be autonomously dropped off or 
 picked up by the movers using a docking station. The platform of the MagBot is controlled by the x-, y-, and :math:`\gamma`-axes of the movers.
 To enable the development of motion planning approaches for Magnetic Robotics, a MuJoCo model of the 6D-Platform MagBot 
-is integrated in the MagBotSim together with the inverse kinematics controller.
+is integrated in the MagBotSim together with the inverse kinematics controller and the forward kinematics.
 
 The 6D-Platform MagBot was introduced in our paper `From Transportation to Manipulation: Transforming Magnetic Levitation to Magnetic Robotics <https://doi.org/10.48550/arXiv.2603.01982>`_.
+
+Kinematics without an Environment
+---------------------------------
+The existing MagBot class can calculate forward and inverse kinematics (FK and IK) without creating an environment or a MuJoCo model:
+
+.. code-block:: python
+
+    import numpy as np
+    from magbotsim import SixDPlatformMagBotsAPM4330
+
+    platform = SixDPlatformMagBotsAPM4330(num_magbots=1, num_movers=2)
+    # Rows: (x, y, z, a, b, c); positions in m, Euler angles in rad.
+    desired = np.array([[0.48, 0.48, 0.24, 0.1, -0.1, 0.2]])
+    movers = platform.platformSetPose2MoverSetPose(desired.copy(), mover_z_d=0.001)
+    reconstructed = platform.moverSetPose2PlatformSetPose(movers)
+
+The methods accept batches of poses: platform poses have shape ``(N, 6)`` and mover poses have shape ``(N, 2, 6)``.
+Movers are ordered by the alpha and beta connections; no environment mover indices are needed. The batch size comes from the input
+arrays. FK uses the mover heights supplied in those arrays; both movers in a pair must have equal heights within 1e-9 m.
+The existing geometry parameters, angle conventions and clipping rules remain in effect.
 
 API References
 --------------

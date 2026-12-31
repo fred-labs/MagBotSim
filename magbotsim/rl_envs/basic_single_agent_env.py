@@ -67,6 +67,11 @@ class BasicMagBotSingleAgentEnv(BasicMagBotEnv, gym.Env, ABC):
     :param use_mj_passive_viewer: whether the MuJoCo passive_viewer should be used, defaults to False. If set to False, the Gymnasium
         MuJoCo WindowViewer with custom overlays is used.
     :param use_profile_frame: whether to add the collision-enabled profile frame, defaults to False
+    :param rotation_points: a numpy array of shape (num_points,2) containing the (x,y) positions at which a full 360° rotation of a
+        mover is possible, or None; defaults to None. If set to None, the rotation points of the
+        APS4322-0000-0000 (240mm tiles Beckhoff XPlanar) are configured for rotation limit checking. Note that rotation points are always
+        set, but the check is only executed, if ``check_mover_rotation()`` is called in a custom environment.
+        See ``BasicMagBotEnv`` for more information about rotation limitations.
     """
 
     def __init__(
@@ -90,6 +95,7 @@ class BasicMagBotSingleAgentEnv(BasicMagBotEnv, gym.Env, ABC):
         custom_model_xml_strings: dict[str, str] | None = None,
         use_mj_passive_viewer: bool = False,
         use_profile_frame: bool = False,
+        rotation_points: np.ndarray | None = None,
     ) -> None:
         super().__init__(
             layout_tiles=layout_tiles,
@@ -109,6 +115,7 @@ class BasicMagBotSingleAgentEnv(BasicMagBotEnv, gym.Env, ABC):
             custom_model_xml_strings=custom_model_xml_strings,
             use_mj_passive_viewer=use_mj_passive_viewer,
             use_profile_frame=use_profile_frame,
+            rotation_points=rotation_points,
         )
 
         # rendering
@@ -219,7 +226,7 @@ class BasicMagBotSingleAgentEnv(BasicMagBotEnv, gym.Env, ABC):
                 - auxiliary information contained in the 'info' dictionary
         """
         if self._recorder is not None:
-            self._recorder.command('action_requested', action)
+            self._recorder.base_action(action)
         # make sure that shape is correct and action is within action space
         if not isinstance(action, int):
             assert action.shape == self.action_space.shape, 'action dim != action_space dim'
@@ -234,6 +241,7 @@ class BasicMagBotSingleAgentEnv(BasicMagBotEnv, gym.Env, ABC):
 
         # integration and collision check
         for _ in range(0, self.num_cycles):
+            self._update_kinematics()
             self._before_mujoco_step_callback(action)
             # integration
             mujoco.mj_step(self.model, self.data, nstep=1)
@@ -304,11 +312,8 @@ class BasicMagBotSingleAgentEnv(BasicMagBotEnv, gym.Env, ABC):
             reward = reward[0]
 
         self._on_step_end_callback(observation)
-        if self._recorder is not None:
-            if other_collision:
-                self._recorder.event('other_collision', info=collision_info)
-            if terminated or truncated:
-                self._recorder.event('episode_end', terminated=terminated, truncated=truncated)
+        if self._recorder is not None and other_collision:
+            self._recorder.event('other_collision', info=collision_info)
 
         return observation, reward, terminated, truncated, info
 
