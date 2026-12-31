@@ -32,6 +32,10 @@ Class responsibilities
      - Tracks which station holds each parked connection and switches its weld between station and mover. Provides explicit
        ``pick_up()`` and ``put_back()`` calls, or automatic detection through ``update()``. When mover impedance controllers are
        supplied, it also switches responsibility for mover rotation control.
+   * - ``DockingMonitor``
+     - Reports each docking of a ``DockingHandover`` as a ``Docking``: at a pick-up or put-back, the offset and yaw error of the
+       mover and of the rail mount against the station's nominal place, the mover's speed, and its speed at contact; and a docking
+       in which nothing switched. It only reads the simulation and leaves tolerances to the caller.
 
 Create an instance of the concrete station class for each station in the environment. The station meshes provide the visual model;
 ``DockingCollisionProxiesAPM4330`` supplies the contact geometry. Pass the same proxy configuration to the MagBots through
@@ -45,6 +49,30 @@ When passing impedance controllers to ``DockingHandover``, generate their actuat
 impedance yaw control; for a carried mover, the MagBot takes over yaw. The handover handler switches the control masks accordingly.
 Changing a mask does not create missing actuators. ``park_all()``, ``pick_up()`` and ``put_back()`` reject incompatible masks before
 changing welds, assignments or controller state.
+
+Reading a docking
+-----------------
+
+``DockingHandover`` switches a rail mount when its conditions are met and skips silently otherwise. Whether a docking went as
+intended is read with a ``DockingMonitor``: call its ``update()`` in each control cycle after ``DockingHandover.update()``, before
+the integrator step. Each entry of ``monitor.dockings`` keeps the causes apart, so that each can be held against a tolerance of its
+own:
+
+* ``offset`` and ``yaw_error``: how far the mover stood from the rail mount it took (pick-up), or the rail mount from its nominal
+  place in the station (put-back), in the station frame (along the take-out axis, along the entry axis);
+* ``rail_mount_offset`` and ``rail_mount_yaw_error``: how far the rail mount stood from its nominal place, i.e. where a MagBot was
+  parked off its place;
+* ``approach_offset`` and ``approach_yaw_error``: how far from the nominal place the mover (at a put-back: the rail mount it carries)
+  stood when it was first commanded away, i.e. how far off it was driven, whatever the parked rail mount's offset;
+* ``speed``: the mover's speed at the handover, and ``contact_speed``: its speed when it came within ``contact_radius`` of the
+  place;
+* ``switched=False``: the mover's set position came within ``approach_radius`` of the place and was commanded away without a
+  handover, e.g. because the parked rail mount stood farther than ``switch_tol`` from it.
+
+``SixDPlatformMagBotDockingExampleEnv`` (``magbotsim.envs_without_rl_api.magbots.sixD_platform_docking_example_env``) parks a
+6D-Platform MagBot in a station, and its two movers dock, pick it up and put it back by their set poses alone. Its
+``parked_offset`` parks the MagBot off its nominal place. A recording of an environment that holds a ``DockingMonitor`` holds each
+docking as an event, and the station welds' poses that parking writes into the model (:ref:`recording`).
 
 Movement and attachment terms
 -----------------------------
@@ -81,5 +109,17 @@ Class reference
   :no-index:
 
 .. autoclass:: magbotsim.reconfigurability.docking_handover.DockingHandover
+  :members:
+  :no-index:
+
+.. autoclass:: magbotsim.reconfigurability.docking_monitor.DockingMonitor
+  :members:
+  :no-index:
+
+.. autoclass:: magbotsim.reconfigurability.docking_monitor.Docking
+  :members:
+  :no-index:
+
+.. autoclass:: magbotsim.envs_without_rl_api.magbots.sixD_platform_docking_example_env.SixDPlatformMagBotDockingExampleEnv
   :members:
   :no-index:

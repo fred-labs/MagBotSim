@@ -1,0 +1,222 @@
+##########################################################
+# Copyright (c) 2026 Bielefeld University                #
+##########################################################
+
+import mujoco
+import numpy as np
+import pytest
+
+from magbotsim import Docking, DockingMonitor, Recorder, Recording
+from magbotsim.envs_without_rl_api.magbots.sixD_platform_docking_example_env import SixDPlatformMagBotDockingExampleEnv
+
+TAKE_OUT = 0.05  # [m] how far the movers carry the MagBot out of the station
+
+
+def make_env(**kwargs) -> SixDPlatformMagBotDockingExampleEnv:
+    return SixDPlatformMagBotDockingExampleEnv(render_mode=None, **kwargs)
+
+
+def move(env, start: np.ndarray, end: np.ndarray, duration: float, smooth: bool = True) -> int:
+    """Command the movers from ``start`` to ``end`` in ``duration`` (a cosine ramp, or at constant speed), one cycle per step; return the
+    number of proxy contacts seen.
+    """
+    num = round(duration / env.cycle_time)
+    contacts = 0
+    for i in range(num):
+        w = (i + 1) / num
+        if smooth:
+            w = 0.5 - 0.5 * np.cos(np.pi * w)
+        env.step(start + (end - start) * w, num_cycles=1)
+        contacts += sum(
+            1
+            for c in env.data.contact[: env.data.ncon]
+            if env.model.geom(c.geom1).name.startswith('proxy_') or env.model.geom(c.geom2).name.startswith('proxy_')
+        )
+    return contacts
+
+
+def dock(env, approach: np.ndarray | None = None, approach_time: float = 1.0, smooth: bool = True) -> tuple[np.ndarray, int]:
+    """Dock both movers from outside the station at ``approach`` (default: the docked set poses); return where they are and the number
+    of proxy contacts.
+    """
+    docked = env.docked_mover_setposes() if approach is None else approach
+    undocked = docked.copy()
+    undocked[:, :2] += env.undocked_mover_setposes()[:, :2] - env.docked_mover_setposes()[:, :2]
+    contacts = move(env, undocked, undocked, 0.05)
+    contacts += move(env, undocked, docked, approach_time, smooth=smooth)
+    contacts += move(env, docked, docked, 0.1)
+    return docked, contacts
+
+
+def by_handover(dockings: list[Docking], handover: str, switched: bool = True) -> list[Docking]:
+    return [d for d in dockings if d.handover == handover and d.switched == switched]
+
+
+def test_a_docking_reports_its_pick_up_and_put_back():
+    """Movers that dock well report a pick-up each and, after carrying the MagBot out and back, a put-back each, all on the nominal
+    places; nothing collides.
+    """
+    env = make_env()
+    docked, contacts = dock(env)
+    out = docked.copy()
+    out[:, 0] += TAKE_OUT
+    contacts += move(env, docked, out, 0.5)
+    contacts += move(env, out, docked, 0.5)
+    undocked = env.undocked_mover_setposes()
+    contacts += move(env, docked, docked, 0.05)
+    contacts += move(env, docked, undocked, 0.6)
+    assert contacts == 0
+    dockings = env.docking_monitor.dockings
+    pick_ups, put_backs = by_handover(dockings, 'pick_up'), by_handover(dockings, 'put_back')
+    assert len(dockings) == 4 and len(pick_ups) == 2 and len(put_backs) == 2
+    assert sorted(d.idx_mover for d in pick_ups) == [0, 1] and sorted(d.idx_c for d in pick_ups) == [0, 1]
+    for d in dockings:
+        assert d.distance < 1e-4 and abs(d.yaw_error) < np.deg2rad(0.05)
+        assert np.linalg.norm(d.rail_mount_offset) < 1e-4 and abs(d.rail_mount_yaw_error) < np.deg2rad(0.05)
+        # the movers arrive slowing down, at a few cm/s within the contact radius
+        assert 0.0 < d.contact_speed < 0.08
+    assert all(p.time < q.time for p in pick_ups for q in put_backs)
+    assert env.handover.connections_parked.all()
+    env.close()
+
+
+def test_an_approach_offset_and_angle_are_reported_on_the_mover_that_has_them():
+    """A mover docking 0.8 mm off sideways is picked up with that offset; one docking turned by 1.5 degrees (inside the proxies'
+    clearance) with that yaw error. Neither is a parked offset.
+    """
+    env = make_env()
+    approach = env.docked_mover_setposes()
+    approach[0, 0] += 0.0008
+    approach[1, 5] += np.deg2rad(1.5)
+    docked, contacts = dock(env, approach=approach)
+    out = docked.copy()
+    out[:, 0] += TAKE_OUT
+    contacts += move(env, docked, out, 0.5)
+    assert contacts == 0
+    pick_ups = {d.idx_mover: d for d in by_handover(env.docking_monitor.dockings, 'pick_up')}
+    assert set(pick_ups) == {0, 1}
+    assert pick_ups[0].offset[0] == pytest.approx(0.0008, abs=5e-5) and abs(pick_ups[0].offset[1]) < 5e-5
+    assert np.allclose(pick_ups[0].approach_offset, pick_ups[0].offset, atol=2e-5)
+    assert pick_ups[1].approach_yaw_error == pytest.approx(np.deg2rad(1.5), abs=np.deg2rad(0.05))
+    assert abs(pick_ups[0].yaw_error) < np.deg2rad(0.05)
+    assert pick_ups[1].yaw_error == pytest.approx(np.deg2rad(1.5), abs=np.deg2rad(0.05)) and pick_ups[1].distance < 5e-5
+    for d in pick_ups.values():
+        assert np.linalg.norm(d.rail_mount_offset) < 1e-4
+    env.close()
+
+
+def test_a_parked_offset_is_reported_with_the_pick_up():
+    """A MagBot parked 1.5 mm off its place along the take-out axis is picked up by movers docking at the nominal place: the pick-up
+    reports the rail mounts' offset and the snap of the weld.
+    """
+    env = make_env(parked_offset=np.array([0.0015, 0.0, 0.0]))
+    docked, contacts = dock(env)
+    out = docked.copy()
+    out[:, 0] += TAKE_OUT
+    contacts += move(env, docked, out, 0.5)
+    pick_ups = by_handover(env.docking_monitor.dockings, 'pick_up')
+    assert len(pick_ups) == 2
+    for d in pick_ups:
+        assert d.rail_mount_offset[0] == pytest.approx(0.0015, abs=5e-5)
+        # the movers take the rail mounts once they come within switch_tol of them on their way out
+        assert 0.0 < -d.offset[0] <= env.switch_tol
+        # where they were driven to is the nominal place: the offset is the parked one, not the approach's
+        assert np.linalg.norm(d.approach_offset) < 1e-4
+    env.close()
+
+
+def test_a_docking_without_a_handover_is_reported():
+    """A MagBot parked 1.5 mm off along the entry axis, beyond switch_tol, is not picked up by movers docking at the nominal place:
+    each mover reports a docking that did not switch, with the offset at its closest approach, when it is commanded away.
+    """
+    env = make_env(parked_offset=np.array([0.0, 0.0015, 0.0]))
+    docked, _ = dock(env)
+    out = docked.copy()
+    out[:, 0] += 0.004  # inside approach_radius: the movers try to take the MagBot out
+    move(env, docked, out, 0.3)
+    move(env, out, docked, 0.3)
+    assert env.docking_monitor.dockings == []
+    move(env, docked, env.undocked_mover_setposes(), 0.6)
+    dockings = env.docking_monitor.dockings
+    assert len(dockings) == 2 and not any(d.switched for d in dockings)
+    assert {d.handover for d in dockings} == {'pick_up'} and sorted(d.idx_mover for d in dockings) == [0, 1]
+    for d in dockings:
+        assert abs(d.offset[1]) == pytest.approx(0.0015, abs=1e-4)
+        assert d.rail_mount_offset[1] == pytest.approx(0.0015, abs=5e-5)
+    assert env.handover.connections_parked.all()
+    env.close()
+
+
+def test_a_put_back_off_the_place_is_reported_and_the_next_pick_up_starts_there():
+    """A MagBot put back 0.8 mm off its place (inside switch_tol) reports that offset, and the next pick-up its parked offset."""
+    env = make_env()
+    docked, _ = dock(env)
+    out, back = docked.copy(), docked.copy()
+    out[:, 0] += TAKE_OUT
+    back[:, 0] += 0.0008
+    move(env, docked, out, 0.5)
+    move(env, out, back, 0.5)
+    move(env, back, back, 0.1)
+    undocked = back.copy()
+    undocked[:, :2] += env.undocked_mover_setposes()[:, :2] - docked[:, :2]
+    move(env, back, undocked, 0.6)
+    dock(env)
+    move(env, docked, out, 0.5)
+    put_backs, pick_ups = by_handover(env.docking_monitor.dockings, 'put_back'), by_handover(env.docking_monitor.dockings, 'pick_up')
+    assert len(put_backs) == 2 and len(pick_ups) == 4
+    for d in put_backs:
+        assert d.offset[0] == pytest.approx(0.0008, abs=5e-5) and np.array_equal(d.offset, d.rail_mount_offset)
+        assert d.approach_offset[0] == pytest.approx(0.0008, abs=5e-5)
+    for d in pick_ups[2:]:
+        assert d.rail_mount_offset[0] == pytest.approx(0.0008, abs=5e-5)
+    env.close()
+
+
+def test_a_fast_approach_has_a_higher_contact_speed():
+    """The contact speed is the mover's speed as it arrives: a mover driven in at a constant 0.15 m/s arrives faster than one that
+    slows down.
+    """
+    speeds = []
+    for smooth in (True, False):
+        env = make_env()
+        docked, _ = dock(env, approach_time=1.0, smooth=smooth)
+        out = docked.copy()
+        out[:, 0] += TAKE_OUT
+        move(env, docked, out, 0.5)
+        speeds.append(max(d.contact_speed for d in by_handover(env.docking_monitor.dockings, 'pick_up')))
+        env.close()
+    assert speeds[1] > 0.1 and speeds[1] > 1.5 * speeds[0]
+
+
+def test_dockings_are_recorded_as_events(tmp_path):
+    env = make_env()
+    with Recorder(env, tmp_path / 'docking.npz') as rec:
+        docked, _ = dock(env)
+        out = docked.copy()
+        out[:, 0] += TAKE_OUT
+        move(env, docked, out, 0.5)
+    recording = Recording(rec.path)
+    events = [info for kind, info in zip(recording.event_kind, recording.event_info, strict=True) if kind == 'docking']
+    assert events == [d.as_dict() for d in env.docking_monitor.dockings] and len(events) == 2
+    # a handover's time is that of the first snapshot in which its weld is switched: the integrator step after the handover
+    for d in env.docking_monitor.dockings:
+        index = int(np.searchsorted(recording.time, d.time))
+        assert recording.time[index] == d.time
+        eq_id = env.handover.eq_ids_station_weld[d.idx_magbot, d.idx_c, d.idx_station]
+        assert recording.snapshot(index - 1).eq_active[eq_id] == 1
+        assert recording.snapshot(index).eq_active[eq_id] == 0
+    env.close()
+
+
+def test_a_monitor_needs_a_reset_and_valid_radii():
+    env = make_env()
+    with pytest.raises(AssertionError):
+        DockingMonitor(env.handover, approach_radius=0.0)
+    monitor = DockingMonitor(env.handover)
+    with pytest.raises(AssertionError, match='reset'):
+        monitor.update(env.model, env.data)
+    monitor.reset(env.model, env.data)
+    mujoco.mj_forward(env.model, env.data)
+    monitor.update(env.model, env.data)
+    assert monitor.dockings == []
+    env.close()

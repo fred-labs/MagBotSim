@@ -11,6 +11,7 @@ from magbotsim.reconfigurability.gripper_magbot_docking_station import GripperMa
 from magbotsim.reconfigurability.sixD_platform_magbot_docking_station import SixDPlatformMagBotAPM4330DockingStation
 from magbotsim.reconfigurability.docking_collision_proxies import DockingCollisionProxiesAPM4330
 from magbotsim.reconfigurability.docking_handover import DockingHandover
+from magbotsim.reconfigurability.docking_monitor import Docking, DockingMonitor
 from magbotsim.rl_envs.basic_multi_agent_env import BasicMagBotMultiAgentEnv
 from magbotsim.rl_envs.basic_single_agent_env import BasicMagBotSingleAgentEnv
 from magbotsim.utils.benchmark_utils import BENCHMARK_PLANNING_LAYOUTS, BENCHMARK_PLANNING_NUM_MOVERS
@@ -23,8 +24,10 @@ __all__ = [
     'BasicMagBotMultiAgentEnv',
     'BasicMagBotSingleAgentEnv',
     'CouplableMagBots',
+    'Docking',
     'DockingCollisionProxiesAPM4330',
     'DockingHandover',
+    'DockingMonitor',
     'DockingStationAPM4330',
     'GripperMagBotAPM4330DockingStation',
     'GripperMagBotsAPM4330',
