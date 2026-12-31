@@ -991,3 +991,77 @@ def test_an_environment_without_a_model_is_refused(tmp_path):
     with pytest.raises(RecordingError, match='no MuJoCo model'):
         Recorder(env, tmp_path / 'no_model.npz')
     assert not (tmp_path / 'no_model.npz').exists()
+
+
+def test_a_run_without_docking_records_no_equality_parameters(tmp_path):
+    """A run whose model's equality parameters stay as stored records what it recorded before: no member for them, and every
+    snapshot reads the stored model's.
+    """
+    env = make_planning_env()
+    env.reset(seed=5)
+    with Recorder(env, tmp_path / 'run.npz', part_size=32) as rec:
+        for action in smooth_actions(env, 8):
+            env.step(action)
+    rec_file = Recording(rec.path)
+    assert not [name for name in rec_file._npz.files if 'eq_data' in name]
+    for index in (0, len(rec_file) // 2, len(rec_file) - 1):
+        assert np.array_equal(rec_file.eq_data(index), env.model.eq_data)
+    env.close()
+
+
+def test_a_snapshot_after_a_shifted_parking_restores_the_forces_of_the_run(tmp_path):
+    """Parking a rail mount moves its station weld to the pose the rail mount stands in (``DockingHandover`` writes it into the model's
+    eq_data). A snapshot restored after a put-back 0.8 mm off the station's place gives the constraint forces the run had, where the
+    model as stored would pull the rail mount to the pose of its first parking.
+    """
+    from magbotsim.envs_without_rl_api.magbots.sixD_platform_docking_example_env import SixDPlatformMagBotDockingExampleEnv
+
+    env = SixDPlatformMagBotDockingExampleEnv(render_mode=None)
+    docked, undocked = env.docked_mover_setposes(), env.undocked_mover_setposes()
+    out, back = docked.copy(), docked.copy()
+    out[:, 0] += 0.05
+    back[:, 0] += 0.0008
+    back_undocked = back + (undocked - docked)
+
+    def move(start, end, duration, live=None):
+        num = round(duration / env.cycle_time)
+        for i in range(num):
+            w = 0.5 - 0.5 * np.cos(np.pi * (i + 1) / num)
+            env.step(start + (end - start) * w, num_cycles=1)
+            if live is not None:
+                # after mj_step, the derived quantities in data are those of the state the step started from, the last snapshot
+                live.append((rec._num_snapshots - 1, env.data.qfrc_constraint.copy()))
+
+    rec = Recorder(env, tmp_path / 'docking.npz', part_size=500)
+    stored_eq_data = env.model.eq_data.copy()
+    move(undocked, docked, 1.0)
+    move(docked, out, 0.5)
+    move(out, back, 0.5)
+    move(back, back, 0.1)
+    live = []
+    move(back, back_undocked, 0.3, live=live)
+    rec.close()
+
+    put_backs = [d for d in env.docking_monitor.dockings if d.handover == 'put_back']
+    assert len(put_backs) == 2 and all(abs(d.offset[0] - 0.0008) < 5e-5 for d in put_backs)
+    assert not np.array_equal(env.model.eq_data, stored_eq_data)
+    rec_file = Recording(rec.path)
+    stale_model = rec_file._model_from_mjb(rec_file._npz['model_000000_mjb'].tobytes())
+    stale_differs = 0.0
+    for index, qfrc_constraint in live:
+        assert np.array_equal(rec_file.eq_data(index), env.model.eq_data)
+        assert np.array_equal(rec_file.snapshot(index).qfrc_constraint, qfrc_constraint)
+        stale = mujoco.MjData(stale_model)
+        mujoco.mj_setState(stale_model, stale, rec_file.state(index), SPEC)
+        mujoco.mj_forward(stale_model, stale)
+        stale_differs = max(stale_differs, float(np.abs(stale.qfrc_constraint - qfrc_constraint).max()))
+    assert stale_differs > 0.1  # [N]
+    # before the first put-back, the snapshots read the stored model's parameters again
+    first_put_back = int(np.searchsorted(rec_file.time, put_backs[0].time))
+    assert np.array_equal(rec_file.eq_data(first_put_back - 1), stored_eq_data)
+    # a restored snapshot sets its parameters in the model it is restored with
+    rec_file.snapshot(first_put_back - 1)
+    assert np.array_equal(rec_file.model().eq_data, stored_eq_data)
+    rec_file.snapshot(len(rec_file) - 1)
+    assert np.array_equal(rec_file.model().eq_data, env.model.eq_data)
+    env.close()
