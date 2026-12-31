@@ -6,6 +6,7 @@ benchmarking
 changelog
 centric
 Centric
+ctrlX
 ctypes
 DEFLATE
 dimensionality
@@ -90,6 +91,7 @@ subclasses
 subclassing
 tanh
 th
+Tianshou
 timestep
 translational
 unicode
