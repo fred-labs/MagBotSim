@@ -597,8 +597,8 @@ class Recorder:
         env.step = recorded_step
 
     def _attach_hooks(self) -> None:
-        """Connect the impedance controllers and MagBots the environment holds as attributes (directly or in a list) to this
-        recorder, so that they record their commands.
+        """Connect the impedance controllers, MagBots and docking monitors the environment holds as attributes (directly or in a
+        list) to this recorder, so that they record their commands and dockings.
         """
         hookable = (
             magbotsim.MoverImpedanceController,

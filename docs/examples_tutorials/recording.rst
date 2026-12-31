@@ -196,7 +196,8 @@ model at every reset; each distinct model is stored once.
        found at the paths it names.
    * - ``model_k_xml_error``
      - (), str
-     - why ``model_k_xml`` is empty, otherwise empty
+     - why ``model_k_xml`` is empty, otherwise empty. MuJoCo does not save a model in which a rail mount is already parked in
+       a station when it is first recorded, because parking changed the station weld's pose
    * - ``model_k_nq``, ``model_k_nv``, ``model_k_state_size``
      - (), int64
      - the number of position and velocity coordinates and the length of a state row
