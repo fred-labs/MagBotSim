@@ -43,8 +43,10 @@ mjObj
 mjOBJ
 mjtObj
 mujoco
+NaN
 ndarray
 ndim
+Nm
 noop
 npz
 num
@@ -95,6 +97,7 @@ unwrapped
 unclipped
 undock
 undocking
+uint
 unscaled
 utils
 vectorized
