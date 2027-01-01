@@ -64,11 +64,15 @@ own:
   parked off its place;
 * ``approach_offset`` and ``approach_yaw_error``: how far from the nominal place the mover (at a put-back: the rail mount it carries)
   last stood docked before it left, i.e. how far off it was driven, whatever the parked rail mount's offset. The values are taken
-  while the set position steps into the station or stands still, and held while it steps out or sideways, so a correction on the
-  way in, an overshoot driven back or a short carry ends with where the mover docked;
+  while the set position steps into the station or has stood still for the monitor's ``still_time`` (0.05 s by default), and
+  held while it steps out or sideways, so a correction on the way in, an overshoot driven back or a short carry ends with where
+  the mover docked. A set pose held for a few cycles between steps, as by ``num_cycles``, is no stand-still; one held for
+  ``still_time`` or longer on the way out is, and the values are taken again there;
 * ``speed``: the mover's speed at the handover, and ``contact_speed``: its speed when it came within ``contact_radius`` of the
   place;
-* ``switched=False``: the mover's set position came within ``approach_radius`` of the place and left it without a handover,
+* ``switched=False``: the mover's set position came within ``approach_radius`` of the place and left it without a handover
+  (moved farther than ``approach_radius`` plus ``DockingMonitor.LEAVE_MARGIN`` of it, so a mover staged at the radius does not
+  enter and leave by numerical noise),
   e.g. because the parked rail mount stood farther than ``switch_tol`` from it; its values are those where it last stood docked.
   A mover that starts within ``approach_radius`` or has just switched a rail mount there is reported only once its set position has
   left ``approach_radius`` and come back, so a put-back that fails after a shorter carry is not reported.

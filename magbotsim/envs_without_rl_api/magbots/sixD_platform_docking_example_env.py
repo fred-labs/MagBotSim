@@ -214,7 +214,9 @@ class SixDPlatformMagBotDockingExampleEnv(BasicMagBotEnv):
         :param mover_setposes: the set poses of the movers (numpy array of shape (num_movers, 6), x, y, z and Euler angles xyz) [m, rad].
             The yaw of a free mover is its set yaw; that of a mover attached to the MagBot is controlled by the MagBot and must be
             continuous (see ``SixDPlatformMagBotsAPM4330.control_platform()``)
-        :param num_cycles: the number of control cycles, defaults to 40
+        :param num_cycles: the number of control cycles, defaults to 40. ``docking_monitor`` counts set poses held for
+            ``DockingMonitor.still_time`` (0.05 s by default) or longer as a stand-still, where it takes a docking's values again: a
+            drive that holds its set poses for that long while a mover is still docking reads as stopping there
         :param render_every_cycle: whether to call ``render()`` after each integrator step, defaults to False
         :return: whether a wall or mover collision has occurred
         """
@@ -254,3 +256,33 @@ class SixDPlatformMagBotDockingExampleEnv(BasicMagBotEnv):
                 return True
         self.render()
         return False
+
+
+if __name__ == '__main__':
+    env = SixDPlatformMagBotDockingExampleEnv()
+    docked, undocked = env.docked_mover_setposes(), env.undocked_mover_setposes()
+    carried = docked.copy()
+    carried[:, 0] += 0.1  # out of the station along its take-out axis
+    # dock, pick the MagBot up, carry it out and back, put it back and undock, then again; keyframes, each held for one step
+    keyframes = [(undocked, 0.3), (docked, 1.5), (docked, 0.3), (carried, 1.0), (docked, 1.0), (docked, 0.3), (undocked, 1.0)]
+    num_cycles = 10
+    try:
+        while True:
+            start = undocked
+            for goal, duration in keyframes:
+                num_steps = max(1, round(duration / (num_cycles * env.cycle_time)))
+                for i in range(num_steps):
+                    w = 0.5 - 0.5 * np.cos(np.pi * (i + 1) / num_steps)
+                    if env.step(start + (goal - start) * w, num_cycles=num_cycles):
+                        raise RuntimeError('collision')
+                start = goal
+            for d in env.docking_monitor.dockings:
+                print(
+                    f'{d.handover:8s} mover {d.idx_mover} switched={d.switched} at {d.time:.3f} s: approach offset '
+                    f'{np.round(1e3 * d.approach_offset, 2)} mm, contact speed {1e3 * d.contact_speed:.1f} mm/s'
+                )
+            env.docking_monitor.dockings.clear()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        env.close()

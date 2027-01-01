@@ -368,3 +368,67 @@ def test_a_mover_commanded_away_slowly_does_not_stand_still():
         assert abs(d.offset[1]) == pytest.approx(0.0015, abs=1e-4)
         assert np.linalg.norm(d.approach_offset) < 1e-4
     env.close()
+
+
+def move_held(env, start: np.ndarray, end: np.ndarray, speed: float, num_cycles: int) -> None:
+    """Command the movers from ``start`` to ``end`` at constant ``speed``, each set pose held for ``num_cycles`` control cycles."""
+    dist = float(np.max(np.linalg.norm(end[:, :2] - start[:, :2], axis=1)))
+    num = max(1, round(dist / (speed * num_cycles * env.cycle_time)))
+    for i in range(num):
+        env.step(start + (end - start) * (i + 1) / num, num_cycles=num_cycles)
+
+
+@pytest.mark.parametrize('num_cycles', [10, 40])
+def test_a_set_pose_held_over_several_cycles_is_no_stand_still_without_a_handover(num_cycles):
+    """Movers driven at 25 mm/s with each set pose held for several cycles onto the nominal place of a MagBot parked 1.5 mm off along the
+    entry axis, and away again without a handover, report where they docked, not where they left approach_radius.
+    """
+    env = make_env(parked_offset=np.array([0.0, 0.0015, 0.0]))
+    docked, undocked = env.docked_mover_setposes(), env.undocked_mover_setposes()
+    move_held(env, undocked, docked, 0.025, num_cycles)
+    env.step(docked, num_cycles=200)
+    move_held(env, docked, undocked, 0.025, num_cycles)
+    dockings = env.docking_monitor.dockings
+    assert len(dockings) == 2 and not any(d.switched for d in dockings)
+    for d in dockings:
+        assert abs(d.offset[1]) == pytest.approx(0.0015, abs=1e-4)
+        assert np.linalg.norm(d.approach_offset) < 1e-4
+    env.close()
+
+
+@pytest.mark.parametrize('num_cycles', [10, 40])
+def test_a_set_pose_held_over_several_cycles_is_no_stand_still_at_a_pick_up(num_cycles):
+    """Movers driven at 25 mm/s with each set pose held for several cycles onto the nominal place of a MagBot parked 1.5 mm off along the
+    take-out axis, and out with it, report an approach on the place: the parked offset they take on the way out is no approach offset.
+    """
+    env = make_env(parked_offset=np.array([0.0015, 0.0, 0.0]))
+    docked, undocked = env.docked_mover_setposes(), env.undocked_mover_setposes()
+    out = docked.copy()
+    out[:, 0] += TAKE_OUT
+    move_held(env, undocked, docked, 0.025, num_cycles)
+    env.step(docked, num_cycles=200)
+    move_held(env, docked, out, 0.025, num_cycles)
+    pick_ups = by_handover(env.docking_monitor.dockings, 'pick_up')
+    assert len(pick_ups) == 2
+    for d in pick_ups:
+        assert d.rail_mount_offset[0] == pytest.approx(0.0015, abs=5e-5)
+        assert np.linalg.norm(d.approach_offset) < 1e-4
+    env.close()
+
+
+def test_movers_staged_at_the_approach_radius_report_only_their_docking():
+    """Movers staged for 1 s exactly approach_radius ahead of the place, then docked and taken out, report their pick-ups only, not a
+    docking each time the set position's distance crosses approach_radius by numerical noise.
+    """
+    env = make_env()
+    docked = env.docked_mover_setposes()
+    staged = docked.copy()
+    staged[:, :2] += env.docking_monitor.approach_radius * entry_dir(env)
+    out = docked.copy()
+    out[:, 0] += TAKE_OUT
+    move(env, env.undocked_mover_setposes(), staged, 1.0)
+    move(env, staged, staged, 1.0)
+    drive(env, [staged, docked, docked, out])
+    dockings = env.docking_monitor.dockings
+    assert len(dockings) == 2 and all(d.switched and d.handover == 'pick_up' for d in dockings)
+    env.close()
