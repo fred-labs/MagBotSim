@@ -500,7 +500,7 @@ def test_a_pick_up_is_no_arrival_of_the_rail_mount_it_takes():
 
 def test_an_explicit_pick_up_at_rest_does_not_take_the_place_before_it():
     """Movers standing 0.8 mm off that take the rail mounts by ``pick_up()`` and leave along the entry axis at once, which puts them back,
-    report the rail mounts' offset at the put-back as the approach's.
+    report the rail mounts' offset at the put-back as the approach's, not an earlier one while the weld still pulls them over.
     """
     env = make_env()
     approach = env.docked_mover_setposes()
@@ -508,13 +508,13 @@ def test_an_explicit_pick_up_at_rest_does_not_take_the_place_before_it():
     docked, _ = dock(env, approach=approach)
     for idx_mover in range(env.num_movers):
         env.handover.pick_up(data=env.data, idx_mover=idx_mover, idx_magbot=0, idx_c=idx_mover)
-    env.step(docked, num_cycles=20)
+    env.step(docked, num_cycles=3)
     undocked = docked.copy()
     undocked[:, :2] += env.UNDOCKED_DIST * entry_dir(env)
     move(env, docked, undocked, 0.6)
     put_backs = by_handover(env.docking_monitor.dockings, 'put_back')
     assert len(put_backs) == 2
     for d in put_backs:
-        assert d.offset[0] == pytest.approx(0.0008, abs=1e-4)
-        assert np.allclose(d.approach_offset, d.offset, atol=5e-5)
+        assert d.offset[0] > 1e-4  # the weld is pulling the rail mount to the mover
+        assert np.array_equal(d.approach_offset, d.offset)
     env.close()
