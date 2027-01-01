@@ -35,14 +35,15 @@ class Docking:
     :param rail_mount_yaw_error: the docking yaw at the rail mount minus the yaw of a mover docked at the nominal place [rad]
     :param approach_offset: where the mover last stood docked before it left the place (see ``DockingMonitor``), minus the
         nominal place: the mover's position (pick-up) or the rail mount's it carries (put-back), i.e. how far off the place it was
-        driven, whatever the parked rail mount's offset; the values at the handover if it started there [m]
+        driven, whatever the parked rail mount's offset; the values at the handover if the mover has not stood docked since it started
+        there or last switched a rail mount there [m]
     :param approach_yaw_error: the mover's yaw minus the yaw of a mover docked at the nominal place, where it last stood docked
         [rad]
     :param speed: the mover's speed in the plane at the handover (not switched: where it last stood docked) [m/s]
     :param contact_speed: the mover's speed in the plane in the cycle in which it came within ``contact_radius`` of the rail mount
         (pick-up) or the rail mount it carries came within ``contact_radius`` of its nominal place (put-back), the last time before the
         handover (not switched: before the set position left ``approach_radius``); NaN if it did not come within ``contact_radius``
-        from outside, e.g. a mover docked at the start [m/s]
+        from outside, e.g. a mover docked at the start or one that stayed there while its set position left and came back [m/s]
     """
 
     handover: str
@@ -101,7 +102,8 @@ class DockingMonitor:
     A correction on the way in, an overshoot driven back onto the place or a short carry inside ``approach_radius`` thus ends with
     where the mover came to rest or last moved in, and a free mover that takes a parked rail mount on its way out along the take-out
     axis reports the place it was driven to, not the rail mount's offset. A mover that stops outside the place and leaves from there
-    reports where it stopped.
+    reports where it stopped. After a handover, the values are taken anew once the mover steps in or has stood still for ``still_time``
+    since; if it leaves before that, the next handover's approach values are those at that handover.
 
     :param handover: the handover to monitor (its cached IDs must be up to date before ``reset()``)
     :param approach_radius: the distance within which a mover counts as docking [m], defaults to 0.01
@@ -236,6 +238,7 @@ class DockingMonitor:
         parked, carried = h.connection_station_indices, h.magbots.connection_mover_indices
         # handovers since the last cycle, reported with the values of the state in which they happened (the welds switch only in the
         # integrator step that follows)
+        switched = np.zeros(len(self._near), dtype=bool)
         if not first:
             for idx_magbot, idx_c in zip(*np.nonzero((parked != self._parked) | (carried != self._carried)), strict=True):
                 was_parked, now_parked = self._parked[idx_magbot, idx_c], parked[idx_magbot, idx_c]
@@ -251,11 +254,14 @@ class DockingMonitor:
                 closest = self._closest[idx_mover]
                 approach = closest[3] if closest is not None and closest[:3] == (idx_magbot, idx_c, idx_station) else values
                 self._report(data, kind, True, idx_mover, idx_magbot, idx_c, idx_station, values, approach)
-                # the mover is inside the place it is at now, without having entered it
+                # the mover is inside the place it is at now, without having entered it; held until it steps in or stands still from now
+                # on, since the weld that has just switched has not acted yet: the rail mount stands where it was before the handover
+                switched[idx_mover] = True
+                self._moved_at[idx_mover] = float(data.time)
                 self._near[idx_mover] = (int(idx_magbot), int(idx_c))
                 self._entered[idx_mover] = False
                 self._closest[idx_mover] = None
-                self._held[idx_mover] = False
+                self._held[idx_mover] = True
                 self._contact_speed[idx_mover] = np.nan
         self._parked = parked.copy()
         self._carried = carried.copy()
@@ -284,18 +290,27 @@ class DockingMonitor:
                     k = int(np.argmin(dists))
                     idx_magbot, idx_c = int(indices_magbot[k]), int(indices_c[k])
                     place_xy = rail_xy[idx_magbot, idx_c]
-                    target = (idx_magbot, idx_c, int(parked[idx_magbot, idx_c]), place_xy, mover_xy, False)
+                    target = (idx_magbot, idx_c, int(parked[idx_magbot, idx_c]), place_xy, False)
             else:
                 idx_magbot, idx_c = attachment
                 dists = np.linalg.norm(h.station_mover_xy_pos[:, idx_c] - set_xy, axis=1)
                 idx_station = int(np.argmin(dists))
-                target = (idx_magbot, idx_c, idx_station, h.station_mover_xy_pos[idx_station, idx_c], rail_xy[idx_magbot, idx_c], True)
+                target = (idx_magbot, idx_c, idx_station, h.station_mover_xy_pos[idx_station, idx_c], True)
+
+            # contact: the mover (or the rail mount it carries) itself within contact_radius of a place, wherever it is commanded to; a
+            # mover that stays there while its set position leaves and returns, or switches a rail mount there, does not arrive again
+            if attachment is None:
+                contact_dists = np.linalg.norm(rail_xy[parked != NO_INDEX] - mover_xy, axis=1)
+            else:
+                contact_dists = np.linalg.norm(h.station_mover_xy_pos[:, attachment[1]] - rail_xy[attachment], axis=1)
+            in_contact = bool((contact_dists < self.contact_radius).any())
+            arrived = in_contact and not self._in_contact[idx_mover] and not first and not switched[idx_mover]
+            self._in_contact[idx_mover] = in_contact
 
             # near: the set position within approach_radius of the place (a mover held back by a contact is still commanded away)
             if target is None:
                 near, key = False, None
             else:
-                real_dist = float(np.linalg.norm(target[4] - target[3]))
                 set_dist = float(np.linalg.norm(set_xy - target[3]))
                 key = (target[0], target[1])
                 radius = self.approach_radius * (1.0 + self.LEAVE_MARGIN if self._near[idx_mover] == key else 1.0)
@@ -310,22 +325,29 @@ class DockingMonitor:
                 self._closest[idx_mover] = None
                 self._held[idx_mover] = False
                 self._contact_speed[idx_mover] = np.nan
+            if arrived:
+                dof = self._mover_dofadr[idx_mover]
+                self._contact_speed[idx_mover] = float(np.linalg.norm(data.qvel[dof : dof + 2]))
             if not near:
-                self._in_contact[idx_mover] = False
+                if not in_contact:
+                    self._contact_speed[idx_mover] = np.nan
                 continue
-            idx_magbot, idx_c, idx_station, _, _, is_carried = target
+            idx_magbot, idx_c, idx_station, _, is_carried = target
             if self._near[idx_mover] is None:
                 self._near[idx_mover] = key
                 self._entered[idx_mover] = not first
                 self._closest[idx_mover] = None
                 self._held[idx_mover] = False
+                entering = True
+            else:
+                entering = False
             # the values where the mover last stood docked: taken while its set position steps into the station or stands still for
             # still_time (a set pose held for a few cycles between steps is no stand-still, nor is a slow drive away), held while it steps
             # any other way, i.e. out of the station along the entry axis, sideways, or (free mover) along the take-out axis, and taken
             # again once it steps in or comes to rest; so a correction on the way in, an overshoot driven back or a short carry ends
             # with where the mover docked, and a parked rail mount taken on the way out does not show in the approach
-            if self._closest[idx_mover] is None:
-                self._held[idx_mover] = False
+            if entering or switched[idx_mover]:
+                pass  # taken at once when it enters, held in the cycle of a handover
             elif moved:
                 station = h.stations[idx_station]
                 step_station = station.rotation_matrix_xy().T @ step
@@ -339,8 +361,3 @@ class DockingMonitor:
             if not self._held[idx_mover]:
                 values = self._values(data, idx_mover, idx_magbot, idx_c, idx_station, carried=is_carried)
                 self._closest[idx_mover] = (idx_magbot, idx_c, idx_station, values, 'put_back' if is_carried else 'pick_up')
-            in_contact = real_dist < self.contact_radius
-            if in_contact and not self._in_contact[idx_mover] and not first:
-                dof = self._mover_dofadr[idx_mover]
-                self._contact_speed[idx_mover] = float(np.linalg.norm(data.qvel[dof : dof + 2]))
-            self._in_contact[idx_mover] = in_contact

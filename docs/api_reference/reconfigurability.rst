@@ -67,9 +67,10 @@ own:
   while the set position steps into the station or has stood still for the monitor's ``still_time`` (0.05 s by default), and
   held while it steps out or sideways, so a correction on the way in, an overshoot driven back or a short carry ends with where
   the mover docked. A set pose held for a few cycles between steps, as by ``num_cycles``, is no stand-still; one held for
-  ``still_time`` or longer on the way out is, and the values are taken again there;
+  ``still_time`` or longer on the way out is, and the values are taken again there. A mover that has neither stepped in nor stood
+  still since its last handover there has the values at the handover;
 * ``speed``: the mover's speed at the handover, and ``contact_speed``: its speed when it came within ``contact_radius`` of the
-  place;
+  place, NaN if it did not arrive from outside, e.g. if it stayed there while its set position left and came back;
 * ``switched=False``: the mover's set position came within ``approach_radius`` of the place and left it without a handover
   (moved farther than ``approach_radius`` plus ``DockingMonitor.LEAVE_MARGIN`` of it, so a mover staged at the radius does not
   enter and leave by numerical noise),

@@ -432,3 +432,89 @@ def test_movers_staged_at_the_approach_radius_report_only_their_docking():
     dockings = env.docking_monitor.dockings
     assert len(dockings) == 2 and all(d.switched and d.handover == 'pick_up' for d in dockings)
     env.close()
+
+
+def test_a_put_back_right_after_a_pick_up_reports_where_the_rail_mount_was_put():
+    """Movers docked 0.8 mm off along the take-out axis that step 0.1 mm farther out, which takes the rail mounts, and leave along the
+    entry axis at once, which puts them back, report the rail mounts' offset at the put-back as the approach's, not the place the rail
+    mounts stood at before the pick-up's weld acted.
+    """
+    env = make_env()
+    approach = env.docked_mover_setposes()
+    approach[:, 0] += 0.0008
+    docked, _ = dock(env, approach=approach)
+    out = docked.copy()
+    out[:, 0] += 0.0001
+    undocked = out.copy()
+    undocked[:, :2] += env.UNDOCKED_DIST * entry_dir(env)
+    move(env, docked, out, 0.1)
+    move(env, out, undocked, 0.6)
+    dockings = env.docking_monitor.dockings
+    put_backs = by_handover(dockings, 'put_back')
+    assert len(by_handover(dockings, 'pick_up')) == 2 and len(put_backs) == 2
+    for d in put_backs:
+        assert d.offset[0] == pytest.approx(0.0009, abs=1e-4)
+        assert np.allclose(d.approach_offset, d.offset, atol=5e-5)
+    env.close()
+
+
+def test_a_mover_that_stays_in_contact_does_not_arrive_again():
+    """Movers that stay within contact_radius of the rail mount while their set positions leave approach_radius for a few cycles and come
+    back have not arrived a second time: the docking without a switch has the contact speed of the arrival, the pick-up after it none.
+    """
+    env = make_env(mover_stiffness=np.array([1e3, 1e3, 1e3]))
+    docked, _ = dock(env)
+    away = docked.copy()
+    away[:, :2] += 0.0115 * entry_dir(env)
+    env.step(away, num_cycles=10)
+    env.step(docked, num_cycles=300)
+    out = docked.copy()
+    out[:, 0] += TAKE_OUT
+    move(env, docked, out, 0.5)
+    left = by_handover(env.docking_monitor.dockings, 'pick_up', switched=False)
+    pick_ups = by_handover(env.docking_monitor.dockings, 'pick_up')
+    assert len(left) == 2 and len(pick_ups) == 2
+    assert all(d.contact_speed > 0.0 for d in left) and all(np.isnan(d.contact_speed) for d in pick_ups)
+    env.close()
+
+
+def test_a_pick_up_is_no_arrival_of_the_rail_mount_it_takes():
+    """With a contact_radius smaller than the movers' offset, the rail mount that stands on its place when it is picked up does not
+    count as arriving there: a put-back right after the pick-up has no contact speed.
+    """
+    env = make_env()
+    env.docking_monitor.contact_radius = 0.0005
+    approach = env.docked_mover_setposes()
+    approach[:, 0] += 0.0008
+    docked, _ = dock(env, approach=approach)
+    out = docked.copy()
+    out[:, 0] += 0.0001
+    undocked = out.copy()
+    undocked[:, :2] += env.UNDOCKED_DIST * entry_dir(env)
+    move(env, docked, out, 0.1)
+    move(env, out, undocked, 0.6)
+    put_backs = by_handover(env.docking_monitor.dockings, 'put_back')
+    assert len(put_backs) == 2 and all(np.isnan(d.contact_speed) for d in put_backs)
+    env.close()
+
+
+def test_an_explicit_pick_up_at_rest_does_not_take_the_place_before_it():
+    """Movers standing 0.8 mm off that take the rail mounts by ``pick_up()`` and leave along the entry axis at once, which puts them back,
+    report the rail mounts' offset at the put-back as the approach's.
+    """
+    env = make_env()
+    approach = env.docked_mover_setposes()
+    approach[:, 0] += 0.0008
+    docked, _ = dock(env, approach=approach)
+    for idx_mover in range(env.num_movers):
+        env.handover.pick_up(data=env.data, idx_mover=idx_mover, idx_magbot=0, idx_c=idx_mover)
+    env.step(docked, num_cycles=20)
+    undocked = docked.copy()
+    undocked[:, :2] += env.UNDOCKED_DIST * entry_dir(env)
+    move(env, docked, undocked, 0.6)
+    put_backs = by_handover(env.docking_monitor.dockings, 'put_back')
+    assert len(put_backs) == 2
+    for d in put_backs:
+        assert d.offset[0] == pytest.approx(0.0008, abs=1e-4)
+        assert np.allclose(d.approach_offset, d.offset, atol=5e-5)
+    env.close()
