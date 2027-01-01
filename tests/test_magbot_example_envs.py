@@ -5,6 +5,7 @@ from magbotsim import GripperMagBotsAPM4330Params
 from magbotsim.envs_without_rl_api.magbots.gripper_application_example import GripperMagBotApplicationExampleEnv
 from magbotsim.envs_without_rl_api.magbots.gripper_example_env import GripperMagBotExampleEnv
 from magbotsim.envs_without_rl_api.magbots.sixD_platform_application_example_env import SixDPlatformMagBotApplicationExampleEnv
+from magbotsim.envs_without_rl_api.magbots.sixD_platform_docking_example_env import SixDPlatformMagBotDockingExampleEnv
 from magbotsim.envs_without_rl_api.magbots.sixD_platform_example_env import SixDPlatformMagBotExampleEnv
 
 
@@ -25,6 +26,7 @@ def no_window(monkeypatch):
         GripperMagBotExampleEnv,
         SixDPlatformMagBotApplicationExampleEnv,
         GripperMagBotApplicationExampleEnv,
+        SixDPlatformMagBotDockingExampleEnv,
     ],
 )
 def test_magbot_example_envs_run_without_a_viewer(env_class, no_window):

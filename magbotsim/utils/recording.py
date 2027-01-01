@@ -171,6 +171,11 @@ class Recorder:
         self._part_cycle = np.empty((self.part_size,), dtype=np.int64)
         self._part_episode = np.empty((self.part_size,), dtype=np.int64)
         self._part_commands: dict[str, np.ndarray] = {}
+        # the equality parameters (eq_data) of the model as stored, and those of the snapshots of the part held in memory, from the
+        # first snapshot in which the model's differ from the stored ones (NaN where they do not differ), e.g. after a docking station
+        # weld was moved to the pose in which a rail mount is parked
+        self._stored_eq_data: np.ndarray | None = None
+        self._part_eq_data: np.ndarray | None = None
 
         self._zip = zipfile.ZipFile(self.path, 'w', zipfile.ZIP_DEFLATED)
         try:
@@ -398,6 +403,13 @@ class Recorder:
             self._flush()
         row = self._part_rows
         mujoco.mj_getState(self.env.model, self.env.data, self._part_state[row], STATE_SPEC)
+        eq_data = self.env.model.eq_data
+        if self._part_eq_data is not None:
+            self._part_eq_data[row] = np.nan
+        if not np.array_equal(eq_data, self._stored_eq_data):
+            if self._part_eq_data is None:
+                self._part_eq_data = np.full((self.part_size, *eq_data.shape), np.nan)
+            self._part_eq_data[row] = eq_data
         self._part_time[row] = self.env.data.time
         self._part_cycle[row] = self._num_cycles
         self._part_episode[row] = self._episode
@@ -427,6 +439,8 @@ class Recorder:
         _write_member(self._zip, f'{prefix}_cycle', self._part_cycle[:n])
         _write_member(self._zip, f'{prefix}_episode', self._part_episode[:n])
         _write_member(self._zip, f'{prefix}_state', self._part_state[:n])
+        if self._part_eq_data is not None:
+            _write_member(self._zip, f'{prefix}_eq_data', self._part_eq_data[:n])
         for name, column in self._part_commands.items():
             _write_member(self._zip, f'{prefix}_cmd_{name}', column[:n])
         events = self._events
@@ -437,6 +451,7 @@ class Recorder:
         self._num_parts += 1
         self._part_rows = 0
         self._part_commands = {}
+        self._part_eq_data = None
         self._events = []
 
     ###################################################
@@ -462,6 +477,8 @@ class Recorder:
         self._mover_index = {name: i for i, name in enumerate(self.env.mover_joint_names)}
         state_size = mujoco.mj_stateSize(model, STATE_SPEC)
         self._part_state = np.empty((self.part_size, state_size))
+        self._stored_eq_data = model.eq_data.copy()
+        self._part_eq_data = None
         if key in self._models:
             self._model_index = self._models[key]
         else:
@@ -580,10 +597,15 @@ class Recorder:
         env.step = recorded_step
 
     def _attach_hooks(self) -> None:
-        """Connect the impedance controllers and MagBots the environment holds as attributes (directly or in a list) to this
-        recorder, so that they record their commands.
+        """Connect the impedance controllers, MagBots and docking monitors the environment holds as attributes (directly or in a
+        list) to this recorder, so that they record their commands and dockings.
         """
-        hookable = (magbotsim.MoverImpedanceController, magbotsim.SixDPlatformMagBotsAPM4330, magbotsim.GripperMagBotsAPM4330)
+        hookable = (
+            magbotsim.MoverImpedanceController,
+            magbotsim.SixDPlatformMagBotsAPM4330,
+            magbotsim.GripperMagBotsAPM4330,
+            magbotsim.DockingMonitor,
+        )
         for value in list(vars(self.env).values()):
             for obj in value if isinstance(value, list | tuple) else [value]:
                 if isinstance(obj, hookable) and obj._recorder is None:
@@ -783,6 +805,7 @@ class Recording:
         #: the names of the command arrays of the parts read
         self.command_names = sorted({name.split('_cmd_', 1)[1] for p in self._parts for name in files if name.startswith(f'{p}_cmd_')})
         self._models: dict[int, mujoco.MjModel] = {}
+        self._stored_eq_data: dict[int, np.ndarray] = {}
         self._commands: dict[str, np.ndarray] = {}
         self._finger_splines: dict[int, CubicSpline] = {}
 
@@ -830,6 +853,7 @@ class Recording:
                 if not xml:
                     raise RecordingError(f'model {k} has no MJCF: {self._npz[f"{prefix}_xml_error"]}')
                 self._models[k] = mujoco.MjModel.from_xml_string(xml)
+            self._stored_eq_data[k] = self._models[k].eq_data.copy()
         return self._models[k]
 
     @staticmethod
@@ -850,18 +874,39 @@ class Recording:
         return self._npz[f'{part}_state'][row]
 
     def snapshot(self, index: int, data: mujoco.MjData | None = None) -> mujoco.MjData:
-        """Restore a snapshot: ``mj_setState()`` with the recorded state, then ``mj_forward()``.
+        """Restore a snapshot: the snapshot's equality parameters (``eq_data()``) set in its model, ``mj_setState()`` with the
+        recorded state, then ``mj_forward()``.
 
         :param index: the snapshot index
         :param data: an ``MjData`` of the snapshot's model to restore into, defaults to None, i.e. a new one
-        :return: the restored ``MjData``; its model is ``recording.model(recording.model_index[index])``
+        :return: the restored ``MjData``; its model is ``recording.model(recording.model_index[index])``, which holds the equality
+            parameters of the snapshot restored last
         """
         model = self.model(int(self.model_index[index]))
+        model.eq_data[:] = self.eq_data(index)
         if data is None:
             data = mujoco.MjData(model)
         mujoco.mj_setState(model, data, self.state(index), self.state_spec)
         mujoco.mj_forward(model, data)
         return data
+
+    def eq_data(self, index: int) -> np.ndarray:
+        """Return the equality parameters (``eq_data`` of the model) of a snapshot: those recorded with it where the run had changed
+        them in the model after the model was stored, e.g. the relative pose of a docking station weld that ``DockingHandover`` sets
+        when it parks a rail mount, otherwise the stored model's.
+
+        :param index: the snapshot index
+        :return: a numpy array of shape (``model.neq``, ``mujoco.mjNEQDATA``)
+        """
+        k = int(self.model_index[index])
+        self.model(k)
+        part, row = self._part_of(index)
+        key = f'{part}_eq_data'
+        if key in self._npz.files:
+            recorded = self._npz[key][row]
+            if not np.isnan(recorded).all():
+                return recorded.copy()
+        return self._stored_eq_data[k].copy()
 
     def index_at(self, time: float, episode: int | None = None) -> int:
         """Return the index of the last snapshot at or before a simulation time.

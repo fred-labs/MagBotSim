@@ -117,9 +117,11 @@ What a Recording Does Not Hold
 * Commands of controllers and MagBots that the environment does not hold as attributes.
 * A finger calibration the gripper MagBot builds on demand, on a model of its own, because its
   ``update_cached_mujoco_data()`` was not called with the recorded model: ``gripper_finger_calibration()`` then raises an error.
-* Changes to a model during the run: each model is stored as it is when first seen. ``DockingHandover`` writes the pose of a
-  station weld into the model when it parks a rail mount, so a snapshot restored after a rail mount was parked during the
-  recording has the weld's earlier pose, and the forces and motion computed from it differ from those of the run.
+* Changes to a model during the run other than to its equality parameters: each model is stored as it is when first seen.
+  The equality parameters (``eq_data``) are recorded with every snapshot in which they differ from the stored model's, e.g.
+  after ``DockingHandover`` has written the pose of a station weld into the model when it parked a rail mount
+  (see ``part_p_eq_data``), and ``snapshot()`` restores them. The snapshots of one model share that model, so its ``eq_data``
+  is that of the snapshot restored last: to step or forward a state of another snapshot, restore that snapshot first.
 * Runs with the RK4 integrator, which evaluates the dynamics four times per step; a recorder refuses them.
 
 A recorder needs MuJoCo's control callback, which is global to the process; it refuses to start when another callback is
@@ -195,7 +197,8 @@ model at every reset; each distinct model is stored once.
        found at the paths it names.
    * - ``model_k_xml_error``
      - (), str
-     - why ``model_k_xml`` is empty, otherwise empty
+     - why ``model_k_xml`` is empty, otherwise empty. MuJoCo does not save a model in which a rail mount is already parked in
+       a station when it is first recorded, because parking changed the station weld's pose
    * - ``model_k_nq``, ``model_k_nv``, ``model_k_state_size``
      - (), int64
      - the number of position and velocity coordinates and the length of a state row
@@ -242,8 +245,16 @@ The arrays of a model are written in this order; the gripper's calibration follo
    * - ``part_p_state``
      - (n, state_size), float64
      - the MuJoCo state as given by ``mj_getState(model, data, state, mjSTATE_INTEGRATION)``: time, ``qpos``,
-       ``qvel``, ``act``, ``qacc_warmstart``, ``ctrl``, ``qfrc_applied``, ``xfrc_applied``, ``eq_active``,
-       ``mocap_pos``, ``mocap_quat``, ``userdata``, plugin state
+       ``qvel``, ``act``, ``history``, ``qacc_warmstart``, ``ctrl``, ``qfrc_applied``, ``xfrc_applied``, ``eq_active``,
+       ``mocap_pos``, ``mocap_quat``, ``userdata``, plugin state, plastic state. ``eq_active`` says which welds hold, e.g.
+       whether a rail mount is parked in a station or carried by a mover.
+   * - ``part_p_eq_data``
+     - (n, ``neq``, ``mjNEQDATA``), float64
+     - only in a part in which the model's equality parameters (``eq_data``) differed from the stored model's in at least one
+       snapshot: those parameters, NaN in the snapshots in which they did not differ. ``DockingHandover`` writes the relative
+       pose of a station weld into ``eq_data`` when it parks a rail mount; the model is stored before. A run whose equality
+       parameters stay as stored has no such array. ``Recording.eq_data(i)`` gives the parameters in effect at snapshot ``i``,
+       and ``Recording.snapshot(i)`` sets them in the model before it restores the state.
    * - ``part_p_cmd_<name>``
      - (n, ...), float64
      - a command array (see below), NaN where it was not given
@@ -341,7 +352,7 @@ given, and is cleared at a reset and when a new model is loaded.
        is to turn to, not wrapped to [-pi, pi]: the mover attached to connection 2 drives the fingers and turns ``s_m2``
        (about -182) rad per rad of finger angle, e.g. about -61 rad for a finger distance of 0.01 m
 
-The controllers and MagBots recorded are those held by the environment as attributes (directly or in a list).
+The controllers, MagBots and docking monitors recorded are those held by the environment as attributes (directly or in a list).
 The mover index of a ``MoverImpedanceController`` is the index of its mover in ``mover_names``.
 
 Events
@@ -372,3 +383,9 @@ Events
      - ``_check_for_other_collisions_callback()`` of a single-agent environment detects a collision; ``info``
    * - ``model``
      - a new model was loaded; ``model``: its index
+   * - ``docking``
+     - a ``DockingMonitor`` held by the environment as an attribute reports a docking: a pick-up or put-back, or a docking in
+       which nothing switched. The keys are the fields of ``Docking``: ``handover``, ``switched``, ``time``, ``idx_mover``,
+       ``idx_magbot``, ``idx_c``, ``idx_station``, ``offset``, ``yaw_error``, ``rail_mount_offset``, ``rail_mount_yaw_error``,
+       ``approach_offset``, ``approach_yaw_error``, ``speed``, ``contact_speed``
+       (see :ref:`reconfigurability_api_reference`). A handover's snapshot is the first in which its welds are switched
